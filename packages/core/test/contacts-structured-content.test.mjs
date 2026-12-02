@@ -39,7 +39,7 @@ async function callReadTool(result, { name = 'list_contacts', args = {}, expecte
   }
 }
 
-test('bound contacts expose exact SDK names and CIDs while preserving annotated text', async () => {
+test('default bound contacts preserve annotated text without structured content', async () => {
   const result = await callReadTool({
     contacts: [{ name: 'Peer "One"', container_id: 'A'.repeat(64) }],
     origins: { ['A'.repeat(64)]: 'invite-id' },
@@ -49,22 +49,20 @@ test('bound contacts expose exact SDK names and CIDs while preserving annotated 
     renames: { ['A'.repeat(64)]: 'Old Peer' },
   });
   assert.equal(result.isError, false);
-  assert.deepEqual(result.structuredContent, {
-    contacts: [{ name: 'Peer "One"', container_id: 'A'.repeat(64) }],
-  });
-  assert.deepEqual(result.content, [{ type: 'text', text:
+  assert.equal(Object.hasOwn(result, 'structuredContent'), false);
+  assert.deepEqual(result, { isError: false, content: [{ type: 'text', text:
     `Contacts (1):\n• Peer "One" — ${'A'.repeat(64)}  [role "Research" of Human]` +
     ' — ⚠ keys pending restore (3 queued)' +
     ' — ⚠ renamed on import (two contacts were named "Old Peer"; do NOT assume the one keeping the bare name is the live one — verify by container id, settle with rename_contact)' +
     `\n\nPending local introductions (1) — approve/reject with respond_to_introduction:\n• Pending — ${'B'.repeat(64)} (2 queued messages)`,
-  }]);
+  }] });
 });
 
-test('empty contacts expose an empty array and preserve existing text', async () => {
+test('default empty contacts preserve existing text without structured content', async () => {
   const result = await callReadTool({ contacts: [], origins: {}, pending: [], roots: {}, degraded: [], renames: {} });
   assert.equal(result.isError, false);
-  assert.deepEqual(result.structuredContent, { contacts: [] });
-  assert.deepEqual(result.content, [{ type: 'text', text: 'No contacts yet.' }]);
+  assert.equal(Object.hasOwn(result, 'structuredContent'), false);
+  assert.deepEqual(result, { isError: false, content: [{ type: 'text', text: 'No contacts yet.' }] });
 });
 
 test('binding errors preserve text and isError without contacts or hidden retry', async () => {

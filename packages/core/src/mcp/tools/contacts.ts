@@ -173,9 +173,10 @@ export function registerContactsTools(server: ToolRegistry, clientFor: OursClien
                 pending.map((p) => `• ${p.name} — ${p.container_id} (${p.queued} queued message${p.queued === 1 ? '' : 's'})`).join('\n'),
             );
           }
+          if (format !== 'json') return textResult(lines.join('\n\n'));
           const payload = { contacts: contacts.map(({ name, container_id }) => ({ name, container_id })) };
           return {
-            ...textResult(format === 'json' ? JSON.stringify(payload) : lines.join('\n\n')),
+            ...textResult(JSON.stringify(payload)),
             structuredContent: payload,
           };
         },
