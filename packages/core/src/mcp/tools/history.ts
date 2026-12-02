@@ -11,10 +11,10 @@ const historyQuery = {
   limit: z.number().int().min(1).max(200).optional().describe('Page size from 1 to 200 (default 50).'),
 };
 
-function pageResult<T>(page: { items: T[]; next_cursor: number | null }): McpTextResult {
+function pageResult<T>(page: { items: T[]; next_cursor: number | null }, format?: 'json'): McpTextResult {
   const payload = { count: page.items.length, items: page.items, next_cursor: page.next_cursor };
   return {
-    content: [{ type: 'text', text: JSON.stringify(payload, null, 2) }],
+    content: [{ type: 'text', text: format === 'json' ? JSON.stringify(payload) : JSON.stringify(payload, null, 2) }],
     structuredContent: payload,
     isError: false,
   };
@@ -35,8 +35,8 @@ export function registerHistoryTools(server: ToolRegistry, clientFor: OursClient
     'Search persistent message history for the bound identity, newest first. Filter by ' +
       'authenticated peer container id and/or direction, and paginate with before_seq. ' +
       'Returns message bodies, read/delivery state, reply metadata, and next_cursor. Read-only.',
-    historyQuery,
-    async (query, extra) => runTool(clientFor(extra), (c) => c.listHistory(query), pageResult),
+    { ...historyQuery, format: z.literal('json').optional().describe('Return compact JSON text for explicit machine parsing.') },
+    async ({ format, ...query }, extra) => runTool(clientFor(extra), (c) => c.listHistory(query), (page) => pageResult(page, format)),
   );
 
   server.tool('bound')(
