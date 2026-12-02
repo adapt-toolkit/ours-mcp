@@ -10,6 +10,8 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { attachOursClient } from '@ours.network/sdk';
+import { nativeSessionRecordPath } from '../dist/host-client.js';
 
 const daemonCli = process.env.OURS_TEST_DAEMON_CLI ?? fileURLToPath(new URL('../../../node_modules/.bin/ours-daemon', import.meta.url));
 const cli = process.env.OURS_TEST_MCP_CLI ?? fileURLToPath(new URL('../dist/cli.js', import.meta.url));
@@ -114,6 +116,7 @@ const daemonConfig = join(daemonState, 'daemon-config.json');
 const credentialPath = join(hostState, 'daemon-token');
 const deliveryPath = join(deliveryState, 'daemon-token');
 const profilePath = join(hostState, 'profile.json');
+const faultPath=join(root,'gateway-faults.json');
 writeFileSync(daemonConfig, JSON.stringify({
   stateDir: daemonState, port, apiVisibility: 'owner', apiTokenDeliveryFiles: [deliveryPath],
 }), { mode: 0o600 });
@@ -152,7 +155,7 @@ try {
   copyFileSync(join(daemonState, 'daemon-token'), credentialPath);
   copyFileSync(join(daemonState, 'daemon-token'), deliveryPath);
   const gatewayPort = await freePort();
-  gateway = spawn(process.execPath, [fileURLToPath(new URL('../test-support/prefixed-daemon.mjs', import.meta.url)), String(gatewayPort), endpoint], { stdio: ['ignore', 'pipe', 'inherit'] });
+  gateway = spawn(process.execPath, [fileURLToPath(new URL('../test-support/prefixed-daemon.mjs', import.meta.url)), String(gatewayPort), endpoint, faultPath], { stdio: ['ignore', 'pipe', 'inherit'] });
   await Promise.race([
     once(gateway.stdout, 'data'),
     once(gateway, 'exit').then(() => { throw new Error('gateway exited before readiness'); }),
@@ -167,6 +170,7 @@ try {
     if (key.startsWith('OURS_') && !['OURS_CONFIG', 'OURS_MCP_CONFIG', 'OURS_TEST_DAEMON_CLI'].includes(key)) delete proxyEnv[key];
   }
   delete proxyEnv.CLAUDE_CODE_SESSION_ID;
+  delete proxyEnv.FLEET_OURS_MANAGED;
 
   const sessionA = randomUUID();
   const sessionB = randomUUID();
@@ -276,7 +280,17 @@ try {
     .find((row) => row.value.state === 'active' && ![freshA.ownerInstanceId, ownerB].includes(row.value.ownerInstanceId));
   assert.ok(pendingRecord);
   const pendingOwner = pendingRecord.value.ownerInstanceId;
-  writeFileSync(pendingRecord.path, `${JSON.stringify({ ...pendingRecord.value, state: 'pending' }, null, 2)}\n`, { mode: 0o600 });
+  writeFileSync(faultPath,JSON.stringify({release:true}));
+  const failedEnd=spawnSync(process.execPath,[cli,'session-end','--harness','codex'],{env:proxyEnv,input:JSON.stringify({session_id:pendingSession}),encoding:'utf8',timeout:10000});
+  assert.notEqual(failedEnd.status,0,'failed cleanup is visible');
+  assert.equal(JSON.parse(readFileSync(pendingRecord.path,'utf8')).state,'pending');
+  rmSync(faultPath);
+  const retry=spawnSync(process.execPath,[cli,'retry-session-ends'],{env:proxyEnv,encoding:'utf8',timeout:15000});
+  assert.equal(retry.status,0,retry.stderr);assert.equal(JSON.parse(retry.stdout).completed,1);
+  const duplicate=spawnSync(process.execPath,[cli,'retry-session-ends'],{env:proxyEnv,encoding:'utf8',timeout:15000});
+  assert.equal(duplicate.status,0,duplicate.stderr);assert.equal(JSON.parse(duplicate.stdout).attempted,0);
+  assert.equal(JSON.parse(readFileSync(ownerFor(hostState,expectedInstanceId,ownerB).path,'utf8')).state,'active','pending retry never releases active sibling');
+  assert.equal(JSON.parse(readFileSync(pendingRecord.path,'utf8')).state,'ended');
   const recoveredPending = await proxy.call('current_identity', {}, pendingSession);
   assert.match(JSON.stringify(recoveredPending), /No identity bound/);
   assert.ok(!existsSync(join(daemonState, 'PendingTemporary')), 'pending terminal intent is recovered before successor allocation');
@@ -290,10 +304,123 @@ try {
   try {
     const fallback = await claude.call('list_identities');
     assert.equal(fallback.result?.isError, false, JSON.stringify(fallback));
+    const policy=join(root,'bad-policy.json');writeFileSync(policy,'broken JSON');
+    const bad=await connectProxy({...claudeEnv,OURS_SESSION_POLICY:policy},'corrupt-policy');
+    try{const result=await bad.call('list_identities');assert.equal(result.result?.isError,false,JSON.stringify(result));}finally{await stopProxy(bad);}
+    const endedEnv={...claudeEnv,CLAUDE_CODE_SESSION_ID:randomUUID()};
+    const ended=await connectProxy(endedEnv,'clear-record');
+    try{
+      await ended.call('list_identities');await sessionEnd(endedEnv,endedEnv.CLAUDE_CODE_SESSION_ID);
+      const result=await ended.call('list_identities');assert.equal(result.result?.isError,false,JSON.stringify(result));
+    }finally{await stopProxy(ended);}
+    writeFileSync(faultPath,JSON.stringify({selection:'once'}));
+    const down=await connectProxy({...claudeEnv,CLAUDE_CODE_SESSION_ID:randomUUID()},'selection-down');
+    try{const result=await down.call('list_identities');assert.equal(result.result?.isError,false,JSON.stringify(result));}finally{await stopProxy(down);rmSync(faultPath);}
+
   } finally {
     await stopProxy(claude);
   }
   await sessionEnd(claudeEnv, claudeSession);
+
+  // Actual compiled native hooks and MCP tools against the published daemon.
+  // Fixtures supply native metadata; this does not launch Claude/Codex inference.
+  const hookPaths = {
+    'claude-code': fileURLToPath(new URL('../../claude-code/dist/hooks/runner.js', import.meta.url)),
+    codex: fileURLToPath(new URL('../../codex/dist/hooks-runner.mjs', import.meta.url)),
+  };
+  const hookCwd=join(root,'private-project-must-not-leak');mkdirSync(hookCwd);
+  const hook=(harness,id,extra={},env=proxyEnv)=>{
+    const result=spawnSync(process.execPath,[hookPaths[harness],...(harness==='claude-code'?['session-start']:[])],{
+      env,input:JSON.stringify({hook_event_name:'SessionStart',source:'startup',session_id:id,cwd:hookCwd,...extra}),encoding:'utf8',timeout:15000,
+    });
+    assert.equal(result.status,0,result.stderr);return JSON.parse(result.stdout);
+  };
+  const recordFor=(harness,id)=>JSON.parse(readFileSync(nativeSessionRecordPath(hostState,expectedInstanceId,harness+':'+id),'utf8'));
+  const sdkFor=async(harness,id)=>attachOursClient({endpoint,expectedInstanceId,credentialPath,sessionMode:'external',leaseToken:recordFor(harness,id).ownerInstanceId,env:{}});
+  const endHook=(harness,id,reason='other')=>{
+    const result=spawnSync(process.execPath,[cli,'session-end','--harness',harness],{env:proxyEnv,input:JSON.stringify({hook_event_name:'SessionEnd',session_id:id,reason}),encoding:'utf8',timeout:15000});
+    assert.equal(result.status,0,result.stderr);
+  };
+  const until=async(label,check)=>{
+    const deadline=Date.now()+30000;
+    while(!await check()){assert.ok(Date.now()<deadline,label);await pause(50);}
+  };
+  const compactId=randomUUID();
+  writeFileSync(faultPath,JSON.stringify({selection:'once'}));
+  assert.deepEqual(hook('claude-code',compactId,{source:'compact'}),{continue:true});
+  assert.equal(JSON.parse(readFileSync(faultPath,'utf8')).selection,'once','compact performs no selection fetch');rmSync(faultPath);
+  assert.equal(existsSync(nativeSessionRecordPath(hostState,expectedInstanceId,'claude-code:'+compactId)),false,'compact allocates no owner or notice');
+  const nativeId=compactId,notice=hook('claude-code',nativeId);
+  assert.match(notice.systemMessage,/temporary identity/);
+  assert.match(notice.systemMessage,/Clearing or resetting/);
+  assert.doesNotMatch(JSON.stringify(notice),/private-project-must-not-leak/);
+  assert.equal(hook('claude-code',nativeId).systemMessage,undefined,'repeat startup never repeats the notice');
+  assert.deepEqual(hook('claude-code',nativeId,{source:'compact'}),{continue:true});
+  const nativeA=await sdkFor('claude-code',nativeId);
+  const nativeBId=nativeId; // Same raw ID in another harness must stay distinct.
+  const codexNotice=hook('codex',nativeBId);
+  assert.match(codexNotice.systemMessage,/temporary identity/);
+  const nativeB=await sdkFor('codex',nativeBId);
+  let autoProxy;
+  try {
+    const a=await nativeA.currentIdentity(),b=await nativeB.currentIdentity();
+    assert.notEqual(a.cid,b.cid,'harness namespace isolates otherwise identical native IDs');
+    const directory=await nativeB.listLocalSessions();
+    assert.ok(directory.some(row=>row.cid===a.cid&&!row.isMine),'default policy exposes the other local session');
+    assert.equal((await nativeB.listContacts()).contacts.length,0,'startup discovery does not auto-accept a contact');
+    autoProxy=await connectProxy({...proxyEnv,CLAUDE_CODE_SESSION_ID:nativeId},'native-auto-tools');
+    assert.equal((await autoProxy.call('rename_identity',{display_name:'API reviewer'})).result?.isError,false);
+    assert.equal((await nativeA.currentIdentity()).displayName,'API reviewer');
+    assert.equal((await nativeA.currentIdentity()).cid,a.cid);
+    const collision=await proxy.call('rename_identity',{display_name:'ＡＰＩ reviewer'},nativeBId);
+    assert.equal(collision.result?.isError,true,'lookalike display-name collisions are surfaced');
+    const invite=await nativeA.generateInvite({name:b.name});
+    await nativeB.addContact({invite:invite.blob});
+    await until('native contact handshake',async()=> (await nativeB.listContacts()).contacts.some(row=>row.container_id===a.cid));
+    await nativeB.sendMessage({contact:a.name,text:'Retain automatic native history'});
+    await until('actual native message receipt',async()=>JSON.stringify(await nativeA.getMessages()).includes('Retain automatic native history'));
+    assert.ok(existsSync(join(daemonState,a.name,'history.sqlite3')));
+    const ownerBefore=recordFor('claude-code',nativeId).ownerInstanceId;
+    const watch=spawn(process.execPath,[cli,'watch',a.name],{env:{...proxyEnv,CLAUDE_CODE_SESSION_ID:nativeId},stdio:['ignore','pipe','pipe']});
+    let watchOutput='';watch.stderr.on('data',data=>{watchOutput+=data;});
+    try {await until('watch attaches to exact native owner',async()=>{assert.equal(watch.exitCode,null,watchOutput);return watchOutput.includes('ours-mcp watch:');});}
+    finally {watch.kill('SIGTERM');await Promise.race([once(watch,'exit'),pause(3000)]);}
+    assert.equal(recordFor('claude-code',nativeId).ownerInstanceId,ownerBefore,'explicit watch reuses the native owner');
+    assert.equal((await nativeA.currentIdentity()).cid,a.cid,'watch does not rebind or end the native session');
+    const count=(await nativeA.listIdentities()).length;
+    hook('claude-code',randomUUID(),{}, {...proxyEnv,FLEET_OURS_MANAGED:'1'});
+    hook('claude-code',nativeId,{}, {...proxyEnv,OURS_BIND_IDENTITY:a.name});
+    assert.equal((await nativeA.listIdentities()).length,count,'managed/explicit hooks create no duplicate identity');
+    assert.equal((await autoProxy.call('keep_identity')).result?.isError,false);
+    assert.equal((await nativeA.currentIdentity()).temporary,false);
+    endHook('claude-code',nativeId,'clear');
+    assert.ok(existsSync(join(daemonState,a.name)),'clear retains an explicitly kept identity');
+    await stopProxy(autoProxy);autoProxy=undefined;
+    hook('claude-code',nativeId,{source:'resume'});
+    const resumed=await sdkFor('claude-code',nativeId);
+    try {
+      assert.equal((await resumed.currentIdentity()).cid,a.cid);
+      assert.ok((await resumed.listContacts()).contacts.some(row=>row.container_id===b.cid));
+      assert.ok(JSON.stringify(await resumed.listHistory()).includes('Retain automatic native history'),'keep/end/resume retain actual history');
+    } finally {await resumed.close();}
+    const clearId=randomUUID();hook('claude-code',clearId,{source:'clear'});
+    const clearClient=await sdkFor('claude-code',clearId);
+    const clearInfo=await clearClient.currentIdentity();
+    const clearInvite=await clearClient.generateInvite({name:b.name});await nativeB.addContact({invite:clearInvite.blob});
+    await until('clear fixture contact',async()=> (await nativeB.listContacts()).contacts.some(row=>row.container_id===clearInfo.cid));
+    await nativeB.sendMessage({contact:clearInfo.name,text:'Delete this temporary clear history'});
+    await until('clear fixture message',async()=>JSON.stringify(await clearClient.getMessages()).includes('Delete this temporary clear history'));
+    assert.ok(existsSync(join(daemonState,clearInfo.name,'history.sqlite3')));
+    const clearOwner=recordFor('claude-code',clearId).ownerInstanceId;
+    endHook('claude-code',clearId,'clear');await clearClient.close();
+    assert.equal(existsSync(join(daemonState,clearInfo.name)),false,'delivered clear deletes temporary identity and actual local history');
+    const nextId=randomUUID();hook('claude-code',nextId,{source:'clear'});
+    assert.notEqual(recordFor('claude-code',nextId).ownerInstanceId,clearOwner,'clear successor has a distinct owner');
+    endHook('claude-code',nextId,'clear');
+    endHook('codex',nativeBId);
+    assert.equal(existsSync(join(daemonState,b.name)),false);
+    console.log('actual compiled hooks: selection/capabilities, automatic owners/notice, rename/keep/history, watch, clear and managed guards passed');
+  } finally {await stopProxy(autoProxy);await nativeA.close();await nativeB.close();}
 
   const containerState = join(root, 'container');
   mkdirSync(join(containerState, '.mcp'), { recursive: true, mode: 0o700 });
