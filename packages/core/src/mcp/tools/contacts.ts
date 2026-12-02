@@ -146,8 +146,8 @@ export function registerContactsTools(server: ToolRegistry, clientFor: OursClien
     'list_contacts',
     'List the contacts the bound identity knows about (name + container id), plus ' +
       'any pending local-contact-book introductions awaiting approval.',
-    {},
-    async (_args, extra) =>
+    { format: z.literal('json').optional().describe('Return contacts as JSON text instead of the default human-readable text.') },
+    async ({ format }, extra) =>
       runTool(
         clientFor(extra),
         (c) => c.listContacts(),
@@ -173,7 +173,11 @@ export function registerContactsTools(server: ToolRegistry, clientFor: OursClien
                 pending.map((p) => `• ${p.name} — ${p.container_id} (${p.queued} queued message${p.queued === 1 ? '' : 's'})`).join('\n'),
             );
           }
-          return textResult(lines.join('\n\n'));
+          const payload = { contacts: contacts.map(({ name, container_id }) => ({ name, container_id })) };
+          return {
+            ...textResult(format === 'json' ? JSON.stringify(payload) : lines.join('\n\n')),
+            structuredContent: payload,
+          };
         },
       ),
   );
