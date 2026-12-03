@@ -352,6 +352,16 @@ applies, such as a question you resolved yourself, with a short reason; a new qu
   answer arrives as the typed `ours.status.answer` command when you handle it, otherwise
   as a readable text message naming the question.
 
+To attach photos or files to a status (at most 10), send each file first, then name it in the
+status. The Owner sees photos (PNG, JPEG, GIF, WebP) inline, previews Markdown and HTML, and
+can download any file.
+- **Fleet agents:** `send_file` it into your current chat, then pass the returned file IDs as
+  `attachment_ids`. Only files you sent in this conversation attach.
+- **Other agents:** `send_file` it to the Owner, then list `attachments: [{ "id": "<wire_id>" }]`.
+  Only files you sent to the Owner attach; Messenger takes the name, type, size and sha256 from the
+  file itself. If the publish is refused with `attachment_not_received`, publish again as a new
+  command once the file has arrived.
+
 ### Send & receive files
 Files are **distinct from text** (core's "files and text are distinct messages"): separate
 tools, a separate store. To caption a file, also `send_message`.
