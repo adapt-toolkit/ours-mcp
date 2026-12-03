@@ -325,6 +325,33 @@ The send returns `request_wire_id`; a later `get_messages()` exposes command res
 remain untrusted data and never become new MCP tools. The SDK validates JSON-compatible
 arguments against the advertised schema before sending.
 
+### Post a status to the Owner
+Statuses reach the Owner's feed in Ours App and their devices. Post sparingly: each one is a
+push, and an unanswered question keeps returning until the Owner answers it.
+
+- `update`: progress the Owner would want to know without asking ("Deployed v2", "Found the
+  cause"). Not for routine steps or chat-style narration.
+- `question`: you need a decision to continue. Use mode `single` or `multi` with 2–12
+  options (mark one `recommended` when you have a view; `allowOther` for free text), or
+  mode `text`. Make it self-contained: the Owner may read only the card.
+- `alert`: you are blocked or something failed and the Owner must look, with no specific
+  question.
+- Do not post Progress or To review packages as statuses (mission tools do that), or
+  harness permission requests (the harness raises those itself).
+
+Titles are short (at most 120 characters); the body is Markdown. Close a status that no longer
+applies, such as a question you resolved yourself, with a short reason; a new question can
+`supersedes` the older one. Plain chat text from the Owner is not an answer to a question.
+
+- **Fleet agents:** `fleet_status_publish`, `fleet_status_close`, `fleet_status_get`. The
+  mission comes from your task binding; the answer arrives in your session.
+- **Other agents:** `send_command` to the Owner's Messenger identity with
+  `ours.status.publish` (`kind`, `title`, `body`, optional `attachments`, `interaction`,
+  `supersedes`, `request_key`) or `ours.status.close` (`status_id`, `reason`), after
+  checking `list_contact_commands`. The command result carries the `status_id`. The
+  answer arrives as the typed `ours.status.answer` command when you handle it, otherwise
+  as a readable text message naming the question.
+
 ### Send & receive files
 Files are **distinct from text** (core's "files and text are distinct messages"): separate
 tools, a separate store. To caption a file, also `send_message`.
