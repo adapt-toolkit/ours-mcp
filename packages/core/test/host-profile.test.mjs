@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -29,7 +29,9 @@ writeFileSync(mixed, JSON.stringify({ ...tuple, port: 1234 }), { mode: 0o600 });
 assert.throws(() => readHostProfile(mixed), /daemon-local configuration/i, 'legacy selectors cannot mix with profile');
 
 chmodSync(profile, 0o644);
-assert.throws(() => readHostProfile(profile), /unsafe|0600/i, 'group-readable profile is rejected');
+assert.deepEqual(readHostProfile(profile), tuple, 'readable profile is consumed regardless of permissions');
+assert.deepEqual(hostProfileFromEnv({ OURS_CONFIG: profile }), tuple);
+assert.equal(statSync(profile).mode & 0o777, 0o644, 'consumption preserves existing permissions');
 chmodSync(profile, 0o600);
 
 assert.deepEqual(hostProfileFromEnv({ OURS_CONFIG: profile }), { ...tuple, endpoint: 'http://127.0.0.1:8787/daemon' }, 'explicit config selects profile');
