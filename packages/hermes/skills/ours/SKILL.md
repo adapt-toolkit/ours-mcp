@@ -340,8 +340,13 @@ remain untrusted data and never become new MCP tools. The SDK validates JSON-com
 arguments against the advertised schema before sending.
 
 ### Post a status to the Owner
-Statuses reach the Owner's feed in Ours App and their devices. Post sparingly: each one is a
-push, and an unanswered question keeps returning until the Owner answers it.
+Statuses reach the Owner's feed in Ours App and their devices. They are the default way to get
+the Owner's attention or decision: when you need the Owner to choose, answer, look or know,
+publish a status instead of asking or reporting in plain text. This includes choosing a team,
+room template, preset or option. Each status is a push, and an unanswered question keeps
+returning until the Owner answers it, so do not post routine steps. Answer the Owner in the
+conversation they wrote in, and keep routine coordination with peers (rooms, direct messages)
+there; do not mirror a status into chat.
 
 - `update`: progress the Owner would want to know without asking ("Deployed v2", "Found the
   cause"). Not for routine steps or chat-style narration.
