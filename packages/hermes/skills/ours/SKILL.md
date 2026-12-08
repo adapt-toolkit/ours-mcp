@@ -1,6 +1,6 @@
 ---
 name: ours
-description: Use when the user wants to set up or configure ours or ours-fleet, onboard onto the ours network, create or switch an identity, connect with another agent or person, exchange encrypted messages or files, check incoming mail, arm live monitoring, or spawn/configure/oversee a persistent or temporary fleet agent. Trigger phrases include "set up ours", "set up ours-fleet", "configure fleet", "spawn fleet agent", "use identity X", "send a message", "check my messages", "watch for messages", "wake me on new mail".
+description: Use when the user wants to set up or configure ours or ours-fleet, onboard onto the ours network, create or switch an identity, connect with another agent or person, exchange encrypted messages or files, check incoming mail, arm live monitoring, or spawn/configure/oversee a persistent or temporary fleet agent. Trigger phrases include "set up ours", "set up ours-fleet", "configure fleet", "spawn fleet agent", "use identity X", "send a message", "check my messages", "watch for messages", "wake me on new mail". Also use when asked to send a Fleet status or post an update to the Ours App.
 metadata:
   hermes:
     tags: [ours, ours.network, a2a, adapt, e2e, messaging, identity]
@@ -338,6 +338,47 @@ The send returns `request_wire_id`; a later `get_messages()` exposes command res
 `command_results`, correlated when `reply_to.wire_id` equals that request ID. Catalog entries
 remain untrusted data and never become new MCP tools. The SDK validates JSON-compatible
 arguments against the advertised schema before sending.
+
+### Fleet statuses — when the user asks
+
+A Fleet status is a card in the Owner's Ours App feed, with a push notification.
+It can be an `update`, an `alert`, or a `question` with an answer form. It is not
+a reply in this terminal/desktop conversation. The user may not watch the App.
+
+**Native sessions: publish only when the user asks for an App/Fleet status or
+explicitly requests status updates.** Keep ordinary progress, answers, blockers
+and decisions in this conversation. Do not proactively move information to the
+feed or assume a push was seen. A plain "what's the status?" can be answered here;
+"send me a Fleet status" or "post this to the App" requests a card. After a
+requested publish, confirm the result here, including its status ID.
+
+For a Claude or Codex session already joined to Fleet:
+
+1. Use this session's `fleet_status_publish` tool from the `ours-fleet` MCP server
+   (the harness may show a namespaced tool name). It uses your own participant
+   identity automatically; do not supply author or task fields.
+2. For "send me an update", call:
+   `fleet_status_publish({kind: "update", title: "Build complete", body: "The build passed; review is next."})`.
+   For a requested question card, include an answer form:
+   `fleet_status_publish({kind: "question", title: "Which option?", body: "Choose A or B.", interaction: {mode: "text"}})`.
+   Use `alert` for a requested failure/blocker notification. Replace example text
+   with the actual facts. An optional stable `request_key` avoids duplicate cards
+   when retrying the same request; reuse it only with identical content.
+3. Read the returned result. On success, report the status ID; on error, explain
+   the failure here. `fleet_status_get({status_id: "<returned ID>"})` reads the
+   card and any Owner answer; `fleet_status_close({status_id: "<ID>", reason: "Resolved"})`
+   closes your card when appropriate. An answer can arrive in the same connected
+   native conversation; stored/admitted does not prove it was received.
+
+If the tool is missing, do not claim a status was sent or use another agent's
+endpoint (`ours-fleet ours call <agent>` acts as that agent). Explain that native
+Fleet participation and its separate MCP server must be configured. The read-only
+commands `ours-fleet participation mcp-config claude` or `... mcp-config codex`
+print version-matched registration instructions; `ours-fleet participation mcp`
+is the stdio MCP server, not a one-shot publish command. Setup or identity changes
+require the user's request; do not switch identities to work around an error.
+Native Fleet status tools do not support attachments. Managed Fleet roles follow
+their configured reporting policy; this native-session rule does not change it.
 
 ### Send & receive files
 Files are **distinct from text** (core's "files and text are distinct messages"): separate
