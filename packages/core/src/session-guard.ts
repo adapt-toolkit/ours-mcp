@@ -8,7 +8,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { openSync, closeSync, lstatSync, mkdirSync, chmodSync, constants } from 'node:fs';
+import { openSync, closeSync, lstatSync, mkdirSync, constants } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 
@@ -66,7 +66,6 @@ function ensureGuardFile(guardPath: string): void {
 export function acquireSessionGuard(recordPath: string, guardRoot = `/tmp/ours-${process.getuid!()}`): () => void {
   const base = join(guardRoot, 'session-guards');
   mkdirSync(base, { recursive: true, mode: 0o700 });
-  try { chmodSync(base, 0o700); } catch { /* race */ }
   const hash = createHash('sha256').update(recordPath).digest('hex');
   const guardPath = join(base, `${hash}.guard`);
   ensureGuardFile(guardPath);
