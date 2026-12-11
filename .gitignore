@@ -10,12 +10,6 @@ node_modules/
 # so dist/ is never committed. Build locally with `npm run build`.
 dist/
 
-# Compiled MUFL packet — a regenerated build artifact (content-hash named),
-# produced from packages/core/mufl_code/ via scripts/compile-mufl.sh (CI compiles
-# it with the npm-published @adapt-toolkit/mufl toolchain). The source
-# (.mu / .mufl / .mm) is the source of truth; the packet is never committed.
-*.muflo
-
 # Local node state directories created at runtime by the MCP server
 # (identity keypair + serialized packet snapshots). Per-process override via
 # OURS_STATE_DIR; the defaults below should never be committed.

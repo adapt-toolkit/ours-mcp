@@ -1,4 +1,0 @@
-[submodule "packages/core/mufl_code/core"]
-	path = packages/core/mufl_code/core
-	url = https://github.com/adapt-toolkit/ours-mufl-core.git
-	branch = main

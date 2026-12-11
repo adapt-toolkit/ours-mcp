@@ -59,17 +59,15 @@ export function registerMessagingTools(
 ): void {
   server.tool('bound')(
     'send_message',
-    'Send an end-to-end-encrypted message to a known contact (by name or container id). ' +
-      'If the recipient is not a contact yet, the connection is established automatically ' +
-      'when possible: an intra-root sibling (a role under the same root) connects via its ' +
-      'delegation cert, and an identity published in the host-local contact book connects ' +
-      'via a registrar introduction — either way the message is delivered with the ' +
-      'introduction, no invite needed. To reply to a specific message, pass ' +
+    'Send an end-to-end-encrypted message to a contact (by display name or address ' +
+      'name@principal CID), or by name to another identity in the same principal (no ' +
+      'contact needed). An identity in another principal must be a contact first ' +
+      '(generate_invite / add_contact). To reply to a specific message, pass ' +
       'reply_to_wire_id (from get_messages or list_history) and optionally ' +
       'reply_to_sentence (1-based index of the sentence you are answering). ' +
       'Requires a bound identity.',
     {
-      contact: z.string().min(1).describe('Contact name or container id to send to.'),
+      contact: z.string().min(1).describe('Contact name or address (name@principal CID) to send to.'),
       text: z.string().min(1).describe('The message text.'),
       reply_to_wire_id: z
         .string()
@@ -129,14 +127,14 @@ export function registerMessagingTools(
   server.registerTool('filesystem')(
     'send_file',
     { description: (currentChatFile ? 'Omit contact to attach a file to this ACP chat. ' + (currentChatFileDirectory ? `Write the completed file under ${JSON.stringify(currentChatFileDirectory)} relative to your working directory, then pass its path (maximum 20 MiB). ` : '') + 'Provide path; no inline bytes or reply fields for chat delivery. One attempt, no automatic retries. Specify contact to send through Ours. ' : '') +
-    'Send a file to a known contact (by name or container id). Provide EITHER `path` ' +
+    'Send a file to a contact (by name or address name@principal CID). Provide EITHER `path` ' +
       '(the connector reads it as your OS user) OR `data_base64` + `filename` (inline bytes). ' +
       'Files and text are distinct messages — to caption a file, also send_message. ' +
       'Requires a bound identity.',
     inputSchema: z.object({
       contact: currentChatFile
         ? z.string().min(1).regex(/\S/).optional().describe('Ours recipient. Omit ONLY to attach to this ACP chat.')
-        : z.string().min(1).describe('Contact name or container id to send to.'),
+        : z.string().min(1).describe('Contact name or address (name@principal CID) to send to.'),
       path: z.string().min(1).optional().describe('Filesystem path to the file to send (preferred). Read by the ours connector as YOUR OS user, then streamed to the daemon.'),
       data_base64: z.string().min(1).optional().describe('Inline file bytes, base64-encoded (alternative to path).'),
       filename: z.string().min(1).optional().describe('Filename to advertise (required with data_base64; defaults to basename of path).'),
