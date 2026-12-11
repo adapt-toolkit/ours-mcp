@@ -50,9 +50,11 @@ function ensureGuardFile(guardPath: string): void {
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   }
+  // Type/owner/link guard only. Permission bits are not validated (Owner M1):
+  // a pre-existing 0644/0664 guard file is used as-is.
   const stat = lstatSync(guardPath);
-  if (!stat.isFile() || stat.uid !== process.getuid!() || (stat.mode & 0o077) !== 0 || stat.nlink !== 1) {
-    throw new Error('Native session guard file must be an owner-only regular file');
+  if (!stat.isFile() || stat.uid !== process.getuid!() || stat.nlink !== 1) {
+    throw new Error('Native session guard file must be an owned regular file');
   }
 }
 
@@ -73,7 +75,8 @@ export function acquireSessionGuard(recordPath: string): () => void {
   const db = new Database(guardPath);
   try {
     const after = lstatSync(guardPath);
-    if (before.dev !== after.dev || before.ino !== after.ino || before.mode !== after.mode || before.uid !== after.uid) {
+    // Identity check (same inode and owner); a permission-bit change is not a refusal.
+    if (before.dev !== after.dev || before.ino !== after.ino || before.uid !== after.uid) {
       throw new Error('Native session guard file changed during acquisition');
     }
     db.exec(`PRAGMA busy_timeout=${BUSY_TIMEOUT_MS}; BEGIN EXCLUSIVE`);
