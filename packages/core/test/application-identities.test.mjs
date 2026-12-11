@@ -20,7 +20,7 @@ assert.deepEqual(await beta.list(), ['Bob'], 'identity lists are scoped by selec
 assert.deepEqual(
   await filterApplicationIdentities(alpha, [{ name: 'daemon-only' }, { name: 'Zed' }]),
   [{ name: 'Zed' }],
-  'daemon-global enumerations expose only application identities',
+  'the notification watch filter selects only the client bookkeeping names',
 );
 
 await alpha.remove('missing');

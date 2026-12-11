@@ -67,12 +67,19 @@ If the terminal hook is disabled or never delivered, no terminal cleanup is
 claimed: ordinary MCP recycle and resume recover the existing owner, and its
 protected resources remain available.
 
-## Application identity list
+## Shared identity discovery and client bookkeeping
 
-The daemon hosts all identities. ours-mcp keeps only the identities adopted by
-this application and filters global listings through that set. Fresh installs
-start empty. Creating an identity or successfully calling `choose_identity`
-adopts it; closing or removing one deletes it from the application list.
+The daemon hosts all identities. `list_identities` returns the complete selected
+daemon inventory, including Fleet-managed agents, terminal agents and application
+actors such as Cowork and Telegram. MCP-created identities have type `agent` and
+use the default Principal unless another Principal is explicitly selected.
+Agents in the same Principal can message each other by name without invites.
+Neither discovery nor messaging changes another session's binding or ownership.
+
+ours-mcp separately tracks the identities used by this client for notification
+bookkeeping. Fresh bookkeeping starts empty, but existing daemon identities are
+still discoverable. Creating an identity or successfully calling `choose_identity`
+records it; closing or removing one deletes its bookkeeping entry.
 
 The file defaults to `~/.ours-mcp/config.json` and can be overridden for tests
 with `OURS_MCP_CONFIG`. Its versioned shape is:
@@ -88,9 +95,10 @@ with `OURS_MCP_CONFIG`. Its versioned shape is:
 }
 ```
 
-This list is application bookkeeping, not authorization. `choose_identity`
-remains able to select any daemon identity and adopts it on success. Vanished
-names remain recorded but are not rendered; idempotent close/remove cleans them.
+This list is client bookkeeping, not a discovery or authorization boundary.
+`choose_identity` still checks the daemon's binding rules and records the identity
+on success. Idempotent close/remove cleans vanished bookkeeping entries. The
+list neither creates identities of type `application` nor selects a Principal.
 
 ## Compatibility CLI
 
