@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
 import { attachOursClient } from '@ours.network/sdk';
@@ -73,12 +73,10 @@ async function readRecord(path: string): Promise<NativeSessionRecord | null> {
 async function writeRecord(path: string, record: NativeSessionRecord): Promise<void> {
   const parent = dirname(path);
   await mkdir(parent, { recursive: true, mode: 0o700 });
-  await chmod(parent, 0o700);
   const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
   try {
     await writeFile(temporary, `${JSON.stringify(record, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
     await rename(temporary, path);
-    await chmod(path, 0o600);
   } catch (error) {
     try { await unlink(temporary); } catch { /* absent */ }
     throw error;

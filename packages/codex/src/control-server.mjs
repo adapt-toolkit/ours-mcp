@@ -24,7 +24,6 @@ export class ControlServer {
 
   async start() {
     await mkdir(dirname(this.socketPath), { recursive: true, mode: 0o700 });
-    await chmod(dirname(this.socketPath), 0o700);
     await rm(this.socketPath, { force: true });
     this.server = createServer((socket) => {
       socket.setEncoding('utf8');

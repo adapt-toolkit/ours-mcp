@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 
@@ -70,7 +70,6 @@ async function writeConfigAtomic(path: string, config: ApplicationIdentityConfig
   try {
     await writeFile(temporary, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
     await rename(temporary, path);
-    await chmod(path, 0o600);
   } catch (error) {
     try { await unlink(temporary); } catch { /* absent */ }
     throw error;
