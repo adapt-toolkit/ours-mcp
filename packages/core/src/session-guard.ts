@@ -61,10 +61,10 @@ function ensureGuardFile(guardPath: string): void {
 /**
  * Acquire a cross-process exclusive lock on the guard file.
  * Returns a release function. The lock is also released on process death.
+ * `guardRoot` defaults to the per-user `/tmp/ours-<uid>`; tests pass their own.
  */
-export function acquireSessionGuard(recordPath: string): () => void {
-  const uid = process.getuid!();
-  const base = join(`/tmp/ours-${uid}`, 'session-guards');
+export function acquireSessionGuard(recordPath: string, guardRoot = `/tmp/ours-${process.getuid!()}`): () => void {
+  const base = join(guardRoot, 'session-guards');
   mkdirSync(base, { recursive: true, mode: 0o700 });
   try { chmodSync(base, 0o700); } catch { /* race */ }
   const hash = createHash('sha256').update(recordPath).digest('hex');
