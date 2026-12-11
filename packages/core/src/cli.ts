@@ -8,7 +8,7 @@ import type { NotificationEvent } from '@ours.network/sdk';
 
 import { ApplicationIdentityStore, filterApplicationIdentities } from './application-identities.js';
 import { hostProfileFromEnv } from './host-profile.js';
-import { nativeClientFor, endNativeSession } from './native-session.js';
+import { nativeClientFor, endNativeSession, nativeSessionActivation, requireClaudeActivation } from './native-session.js';
 import type { ConnectorOptions } from './connector.js';
 
 declare const __OURS_VERSION__: string;
@@ -68,7 +68,11 @@ async function runSessionEnd(): Promise<void> {
     if (typeof sessionId !== 'string' || !sessionId.trim()) {
       throw new Error('SessionEnd hook input must contain a non-empty session_id.');
     }
-    await endNativeSession(profile, sessionId, process.env);
+  const harness = process.env.OURS_NATIVE_HARNESS;
+  const activation = harness === 'codex' ? undefined
+    : harness === 'claude-code' || process.env.CLAUDE_CODE_SESSION_ID?.trim()
+      ? requireClaudeActivation() : nativeSessionActivation();
+  await endNativeSession(profile, sessionId, process.env, activation);
 }
 
 function jsonNotification(identity: string, event: NotificationEvent): string {
@@ -92,7 +96,8 @@ async function runWatch(args: string[]): Promise<void> {
   const profile = hostProfileFromEnv(process.env);
   const identities = new ApplicationIdentityStore({ instanceId: profile.expectedInstanceId });
   await identities.list();
-  const client = await nativeClientFor(profile, (process.env.CLAUDE_CODE_SESSION_ID ?? '').trim());
+  const client = await nativeClientFor(profile, (process.env.CLAUDE_CODE_SESSION_ID ?? '').trim(), process.env,
+    { activation: requireClaudeActivation() });
   const requested = args[0]?.trim();
   let names: string[];
   if (requested) {

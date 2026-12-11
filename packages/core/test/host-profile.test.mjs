@@ -40,9 +40,13 @@ assert.throws(() => hostProfileFromEnv({ OURS_CONFIG: profile, OURS_API_TOKEN: '
 console.log('host-profile: all passed');
 
 const { spawnSync } = await import('node:child_process');
+const watchEnv = {
+  OURS_NATIVE_ACTIVATION: 'd897daad-3742-409f-90a0-70a6a11adaa7',
+  CLAUDE_CODE_SESSION_ID: undefined,
+};
 for (const command of ['watch']) {
   const result = spawnSync('node', [new URL('../dist/cli.js', import.meta.url).pathname, command], {
-    env: { ...process.env, OURS_CONFIG: profile, OURS_API_TOKEN: undefined, OURS_PORT: undefined, OURS_STATE_DIR: undefined, OURS_DAEMON_ID: undefined },
+    env: { ...process.env, ...watchEnv, OURS_CONFIG: profile, OURS_API_TOKEN: undefined, OURS_PORT: undefined, OURS_STATE_DIR: undefined, OURS_DAEMON_ID: undefined },
     encoding: 'utf8',
   });
   assert.notEqual(result.status, 0, `${command} rejects host profiles without an immutable owner context`);
@@ -65,7 +69,7 @@ writeFileSync(defaultProfile, JSON.stringify({ ...tuple, credentialPath: join(ro
 const cli = new URL('../dist/cli.js', import.meta.url).pathname;
 const bareEnv = { ...process.env, HOME: defaultHome };
 for (const key of ['OURS_CONFIG', 'OURS_API_TOKEN', 'OURS_PORT', 'OURS_STATE_DIR', 'OURS_DAEMON_ID']) delete bareEnv[key];
-const defaultWatch = spawnSync('node', [cli, 'watch'], { env: bareEnv, encoding: 'utf8' });
+const defaultWatch = spawnSync('node', [cli, 'watch'], { env: { ...bareEnv, ...watchEnv }, encoding: 'utf8' });
 assert.notEqual(defaultWatch.status, 0); assert.match(defaultWatch.stderr, /Native session metadata is missing or invalid/);
 const defaultEnd = spawnSync('node', [cli, 'session-end'], { env: { ...bareEnv, OURS_MCP_CONFIG: join(root, 'default-mcp.json') }, input: JSON.stringify({ session_id: 'never-attached' }), encoding: 'utf8' });
 assert.equal(defaultEnd.status, 0, defaultEnd.stderr);

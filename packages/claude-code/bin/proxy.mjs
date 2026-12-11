@@ -11,6 +11,7 @@ const watch = process.argv[2] === 'watch';
 const command = sessionEnd ? 'session-end' : watch ? 'watch' : 'proxy';
 const forwarded = process.argv.slice(sessionEnd || watch ? 3 : 2);
 const env = { ...process.env };
+if (sessionEnd) env.OURS_NATIVE_HARNESS = 'claude-code';
 const require = createRequire(import.meta.url);
 const here = dirname(fileURLToPath(import.meta.url));
 

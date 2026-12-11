@@ -55,14 +55,22 @@ session. Initialization and tool discovery do not need owner metadata. The
 connector stores a random owner UUID in private recovery metadata below the
 ours-mcp config directory and recovers that owner after an MCP process recycle.
 Different native session selectors keep separate clients, bindings and arrival
-watches. Closing stdio closes transport/watch resources; it does not release
-the logical owner.
+watches. An unbound Claude session gets a kept agent identity on first tool
+use. The daemon maps it to the native UUID, Claude profile and Ours instance.
+An explicit identity seed or existing binding is honored. Closing stdio closes
+transport/watch resources while retaining the logical owner for recovery.
 
 The existing `session-end` hook command reads `session_id` from its JSON stdin.
 For a host profile it persists that owner's exact terminal intent before asking
 the daemon to release the lease, and records the end only after the release is
 acknowledged. A pending release is retried before any successor owner can be
-allocated. A later call for an ended selector receives a fresh owner UUID.
+allocated. A different Claude activation can acquire a fresh owner and recover
+the same kept identity and correspondence. A delayed hook or tool call from the
+ended activation cannot retire or reopen its successor. Explicit temporary
+identities are still cleaned up by release of their exact owner.
+Claude tool admission and SessionEnd require a Fleet-issued activation ID
+or a provable Linux Claude process incarnation. An ordinary Claude process
+whose ancestry cannot be verified has no native MCP owner or end authority.
 If the terminal hook is disabled or never delivered, no terminal cleanup is
 claimed: ordinary MCP recycle and resume recover the existing owner, and its
 protected resources remain available.

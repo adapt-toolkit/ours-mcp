@@ -6,7 +6,7 @@ import type { OursClient } from '@ours.network/sdk';
 import { ApplicationIdentityStore } from './application-identities.js';
 import { hostProfileFromEnv, validateHostProfile } from './host-profile.js';
 import type { HostProfile } from './host-profile.js';
-import { nativeClientFor } from './native-session.js';
+import { keepNativeSessionIdentity, nativeClientFor, requireClaudeActivation, observeNativeOwnerEnd } from './native-session.js';
 import { createOursMcpServer } from './mcp/server.js';
 import { pushArrivalNotification } from './mcp/push.js';
 import { getBoundIdentity, rememberBinding } from './mcp/tool.js';
@@ -202,22 +202,33 @@ export async function runConnector(options: ConnectorOptions): Promise<void> {
   const watchers = new Set<ArrivalWatcher>();
   const nativeWatchers = new Map<string, { client: OursClient; watcher: ArrivalWatcher }>();
   const seeded = new WeakSet<OursClient>();
-  const nativeSelector = (extra: ToolRequestExtra): string => {
+  const nativeSelector = (extra: ToolRequestExtra) => {
     const metadata = extra._meta as Record<string, unknown> | undefined;
     if (metadata && Object.hasOwn(metadata, 'threadId')) {
       if (typeof metadata.threadId !== 'string') throw new Error('Native session metadata is missing or invalid for this host-profile tool call.');
-      return metadata.threadId;
+      return { session: metadata.threadId, harness: 'codex' as const };
     }
     const claude = (process.env.CLAUDE_CODE_SESSION_ID ?? '').trim();
     if (!claude) throw new Error('Native session metadata is missing or invalid for this host-profile tool call.');
-    return claude;
+    return { session: claude, harness: 'claude-code' as const };
   };
   const clientFor = nativeProfile
     ? async (extra: ToolRequestExtra): Promise<OursClient> => {
-        const selector = nativeSelector(extra);
-        const selected = await nativeClientFor(nativeProfile, selector, process.env);
-        if (seed && !seeded.has(selected)) {
-          await seedBinding(selected, identities, seed);
+        const { session: selector, harness } = nativeSelector(extra);
+        const activation = harness === 'claude-code' ? requireClaudeActivation() : undefined;
+        const selected = await nativeClientFor(nativeProfile, selector, process.env, { activation });
+        if (!seeded.has(selected)) {
+          if (seed) await seedBinding(selected, identities, seed);
+          else if (harness === 'claude-code') {
+            const bound = await selected.currentIdentity().catch(error => {
+              if (error?.code === 'NOT_BOUND') return undefined;
+              throw error;
+            });
+            // Explicit and legacy Fleet bindings are left to their owners. A
+            // new Claude selector uses its one persistent SDK session mapping.
+            const kept = bound ?? await keepNativeSessionIdentity(selected, nativeProfile, harness, selector);
+            rememberBinding(selected, kept.name);
+          }
           seeded.add(selected);
         }
         const existing = nativeWatchers.get(selector);
@@ -227,7 +238,12 @@ export async function runConnector(options: ConnectorOptions): Promise<void> {
           const watcher = new ArrivalWatcher(selected, server);
           nativeWatchers.set(selector, { client: selected, watcher });
           watchers.add(watcher);
-          void watcher.run();
+          const stopObserving = observeNativeOwnerEnd(nativeProfile, selector, selected, () => watcher.stop());
+          void watcher.run().finally(() => {
+            stopObserving();
+            watchers.delete(watcher);
+            if (nativeWatchers.get(selector)?.watcher === watcher) nativeWatchers.delete(selector);
+          });
         }
         return selected;
       }

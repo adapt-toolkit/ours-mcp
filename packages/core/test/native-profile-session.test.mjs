@@ -188,6 +188,18 @@ try {
   assert.ok(activeA);
   assert.equal(statSync(activeA.path).mode & 0o077, 0, 'native record is private');
   const ownerA = activeA.value.ownerInstanceId;
+  const noProof = await connectProxy({ ...proxyEnv, CLAUDE_CODE_SESSION_ID: sessionA }, 'unproven-claude');
+  try {
+    const refused = await noProof.call('current_identity');
+    assert.match(JSON.stringify(refused), /Claude activation could not be verified/);
+  } finally { await stopProxy(noProof); }
+  const unprovenEnd = spawnSync(process.execPath, [cli, 'session-end'], {
+    env: { ...proxyEnv, OURS_NATIVE_HARNESS: 'claude-code' },
+    input: JSON.stringify({ session_id: sessionA }), encoding: 'utf8', timeout: 5000,
+  });
+  assert.notEqual(unprovenEnd.status, 0, 'an unproven Claude end cannot retire a legacy owner');
+  assert.match(unprovenEnd.stderr, /Claude activation could not be verified/);
+  assert.equal(ownerFor(hostState, expectedInstanceId, ownerA).value.state, 'active');
 
   const unboundB = await proxy.call('current_identity', {}, sessionB);
   assert.equal(unboundB.result?.isError, false, JSON.stringify(unboundB));
@@ -287,15 +299,39 @@ try {
   assert.notEqual(pendingFresh.ownerInstanceId, pendingOwner, 'pending recovery keeps the captured owner immutable');
 
   const claudeSession = randomUUID();
-  const claudeEnv = { ...proxyEnv, CLAUDE_CODE_SESSION_ID: claudeSession };
+  const claudeEnv = { ...proxyEnv, CLAUDE_CODE_SESSION_ID: claudeSession, CLAUDE_CONFIG_DIR: join(root, 'claude'),
+    OURS_NATIVE_ACTIVATION: randomUUID() };
   const claude = await connectProxy(claudeEnv, 'native-profile-claude-fallback');
+  let retainedAddress;
   try {
     const fallback = await claude.call('list_identities');
     assert.equal(fallback.result?.isError, false, JSON.stringify(fallback));
+    const identity = await claude.call('current_identity');
+    retainedAddress = identity.result?.content?.[0]?.text;
+    assert.match(retainedAddress, /Bound to "session-[a-f0-9]+"/);
+    assert.doesNotMatch(retainedAddress, /TEMPORARY/);
+    const overlapping = await connectProxy({ ...claudeEnv, OURS_NATIVE_ACTIVATION: randomUUID() }, 'overlapping-claude');
+    try {
+      const refused = await overlapping.call('current_identity');
+      assert.match(JSON.stringify(refused), /Another native activation owns this session/);
+    } finally { await stopProxy(overlapping); }
+    await sessionEnd(claudeEnv, claudeSession);
+    const closed = await claude.call('current_identity');
+    assert.match(JSON.stringify(closed), /Native activation has ended/, 'a delayed tool call cannot resurrect an ended activation');
   } finally {
     await stopProxy(claude);
   }
   await sessionEnd(claudeEnv, claudeSession);
+  const resumedEnv = { ...claudeEnv, OURS_NATIVE_ACTIVATION: randomUUID() };
+  const resumedClaude = await connectProxy(resumedEnv, 'resumed-claude');
+  try {
+    const resumed = await resumedClaude.call('current_identity');
+    assert.equal(resumed.result?.content?.[0]?.text, retainedAddress, 'resume rebinds the exact kept identity');
+    await sessionEnd(claudeEnv, claudeSession);
+    assert.equal((await resumedClaude.call('current_identity')).result?.content?.[0]?.text, retainedAddress,
+      'delayed old SessionEnd cannot release the resumed owner');
+  } finally { await stopProxy(resumedClaude); }
+  await sessionEnd(resumedEnv, claudeSession);
 
   const containerState = join(root, 'container');
   mkdirSync(join(containerState, '.mcp'), { recursive: true, mode: 0o700 });
