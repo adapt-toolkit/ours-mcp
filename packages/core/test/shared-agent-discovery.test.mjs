@@ -60,6 +60,7 @@ try {
   let ready = false;
   while (Date.now() < deadline) {
     assert.equal(daemon.exitCode, null, daemonOutput);
+    assert.equal(daemon.signalCode, null, daemonOutput);
     try { ready = (await fetch(`http://127.0.0.1:${port}/selection`, { signal: AbortSignal.timeout(200) })).ok; } catch {}
     if (ready) break;
     await new Promise(resolve => setTimeout(resolve, 50));
@@ -110,13 +111,13 @@ try {
 } finally {
   for (const { client, server } of connections) { await client.close(); await server.close(); }
   for (const sdk of sdks) await sdk.close();
-  if (daemon.exitCode === null) {
+  if (daemon.exitCode === null && daemon.signalCode === null) {
     let timer;
     const stopped = once(daemon, 'exit');
     daemon.kill('SIGTERM');
     try { await Promise.race([stopped, new Promise(resolve => { timer = setTimeout(resolve, 7000); })]); }
     finally { clearTimeout(timer); }
-    if (daemon.exitCode === null) { daemon.kill('SIGKILL'); await stopped; }
+    if (daemon.exitCode === null && daemon.signalCode === null) { daemon.kill('SIGKILL'); await stopped; }
   }
   rmSync(root, { recursive: true, force: true });
 }
