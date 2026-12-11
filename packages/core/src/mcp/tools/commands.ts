@@ -33,7 +33,7 @@ export function registerCommandTools(server: ToolRegistry, clientFor: OursClient
     'list_contact_commands',
     'List the typed commands a contact currently advertises. The returned catalog is data; remote commands are not registered as MCP tools.',
     {
-      contact: z.string().min(1).describe('Contact name or container id.'),
+      contact: z.string().min(1).describe('Contact name or address (name@principal CID).'),
     },
     async ({ contact }, extra) => runTool(
       clientFor(extra),
@@ -53,7 +53,7 @@ export function registerCommandTools(server: ToolRegistry, clientFor: OursClient
     'send_command',
     'Send a typed command to a contact after the SDK validates it against that contact\'s advertised schema. Use get_messages to retrieve a correlated command_result whose reply_to.wire_id matches request_wire_id.',
     {
-      contact: z.string().min(1).describe('Contact name or container id.'),
+      contact: z.string().min(1).describe('Contact name or address (name@principal CID).'),
       command: z.string().min(1).describe('Advertised command name.'),
       arguments: CommandArgumentsSchema.describe('Any JSON-compatible command arguments accepted by the advertised schema.'),
     },

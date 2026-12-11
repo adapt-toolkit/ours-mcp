@@ -4,7 +4,16 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { OursError } from '@ours.network/sdk';
 import { createOursMcpServer, createManagedOursMcpServer } from '@ours.network/mcp/server';
-const forbidden = ['create_identity','choose_identity','create_temporary_identity','create_root_identity','remove_identity','close_temporary_identity','define_local_identity_file'];
+const forbidden = ['create_identity','choose_identity','create_temporary_identity','remove_identity','close_temporary_identity','define_local_identity_file'];
+// Removed with the hierarchy, the local contact book, introductions and old-version migration.
+const removed = ['create_root_identity','list_local_contact_book','set_local_book_policy','respond_to_introduction','advertise_migrate'];
+const STANDALONE_TOOLS = [
+  'add_contact','choose_identity','close_temporary_identity','create_identity','create_temporary_identity',
+  'current_identity','define_local_identity_file','generate_invite','get_file_info','get_files',
+  'get_history_item','get_messages','list_contact_commands','list_contacts','list_files','list_history',
+  'list_identities','list_incoming_files','list_invites','remove_contact','remove_identity','rename_contact',
+  'revoke_invite','save_file','send_command','send_file','send_message','set_bio','set_persona',
+];
 const noFiles = { read: async () => { throw Error('denied'); }, write: async () => { throw Error('denied'); }, canRead: async () => false };
 async function connect(sdk, managed, options = {}) {
   const server = managed
@@ -14,14 +23,16 @@ async function connect(sdk, managed, options = {}) {
   const [a,b] = InMemoryTransport.createLinkedPair(); await server.connect(b); await client.connect(a);
   return {client,close:async()=>{await client.close();await server.close();}};
 }
-test('managed discovery preserves all 27 original schemas and rejects guessed lifecycle dispatch',async()=>{
+test('managed discovery preserves all 23 schemas and rejects guessed lifecycle dispatch',async()=>{
   const calls=[];
   const sdk=new Proxy({}, { get:(_t,key)=>async()=>{calls.push(key);throw Error('must not dispatch');} });
   const a=await connect(sdk,false),b=await connect(sdk,true);
   try {
     const standalone=(await a.client.listTools()).tools;
     const managed=(await b.client.listTools()).tools;
-    assert.equal(standalone.length,34);assert.equal(managed.length,27);
+    assert.deepEqual(standalone.map(t=>t.name).sort(),STANDALONE_TOOLS);
+    for(const name of removed){assert.ok(!standalone.some(t=>t.name===name),`${name} is removed`);}
+    assert.equal(standalone.length,29);assert.equal(managed.length,23);
     assert.deepEqual(managed,standalone.filter(t=>!forbidden.includes(t.name)));
     for(const name of forbidden){const r=await b.client.callTool({name,arguments:{name:'Other',path:'/never'}});assert.equal(r.isError,true);}
     assert.deepEqual(calls,[]);
@@ -55,7 +66,7 @@ test('file paths, resolution and probes use only the supplied context',async()=>
 });
 test('admission fences special handlers and releases after their result',async()=>{
   let live=true,admitted=0,released=0,calls=0;
-  const b=await connect({currentIdentity:async()=>{calls++;return {name:'Agent',cid:'A',described:false};}},true,{admit:async()=>{if(!live)throw Error('retired');admitted++;return()=>{released++;};}});
+  const b=await connect({currentIdentity:async()=>{calls++;return {name:'Agent',type:'agent',principal:'default',principalCid:'A'.repeat(64),temporary:false,bio:'',persona:''};}},true,{admit:async()=>{if(!live)throw Error('retired');admitted++;return()=>{released++;};}});
   try{await b.client.callTool({name:'current_identity',arguments:{}});live=false;assert.equal((await b.client.callTool({name:'current_identity',arguments:{}})).isError,true);assert.equal(calls,1);assert.equal(admitted,1);assert.equal(released,1);}finally{await b.close();}
 });
 test('failed readability callback preserves committed unread batch and transcript without retry',async()=>{
@@ -66,12 +77,11 @@ test('failed readability callback preserves committed unread batch and transcrip
 
 test('all retained tools preserve successful results, structured payloads and SDK error rendering',async()=>{
  const results={
-  listIdentities:[],currentIdentity:{name:'Agent',cid:'CID',described:false},
+  listIdentities:[],currentIdentity:{name:'Agent',type:'agent',principal:'default',principalCid:'C'.repeat(64),temporary:false,bio:'',persona:''},
   generateInvite:{mode:'one_time',inviteId:'invite',blob:'fixture'},listInvites:[],revokeInvite:{revoked:false},
-  addContact:{display:'Peer',cid:'PEER'},listContacts:{contacts:[],pending:[],roots:{},degraded:[],renames:{}},
-  listLocalContactBook:[],setLocalBookPolicy:{identity:'Agent',changes:[]},respondToIntroduction:{action:'reject',name:'Peer',dropped:0},
+  addContact:{display:'Peer',cid:'PEER'},listContacts:{contacts:[],origins:{}},
   removeContact:{name:'Peer',cid:'PEER',notified:false},renameContact:{from:'Peer',cid:'PEER'},
-  setBio:{identity:'Agent',rolesRefreshed:0},setPersona:{identity:'Agent'},advertiseMigrate:{advertising:true,offers:0},
+  setBio:{identity:'Agent'},setPersona:{identity:'Agent'},
   sendMessage:{kind:'e2e',wireId:'WIRE'},sendFile:{kind:'e2e',wireId:'WIRE',filename:'x',bytes:1},
   getMessages:{messages:[],remaining:2},listContactCommands:[],sendCommand:{kind:'e2e',wireId:'WIRE'},
   listIncomingFiles:[],getFiles:{text:'files transcript',files:[],mode:'unread',remaining:3},
@@ -96,7 +106,7 @@ test('all retained tools preserve successful results, structured payloads and SD
     assert.deepEqual(right,left,`${tool.name} ${failing?'error':'success'} parity`);
     if(!failing)assert.equal(right.isError,false,`${tool.name} must exercise a successful handler`);
    }
-   assert.deepEqual(calls[1].filter(c=>c[0]!=='currentIdentity'),calls[0].filter(c=>c[0]!=='currentIdentity'));assert.equal(tools.length,27);
+   assert.deepEqual(calls[1].filter(c=>c[0]!=='currentIdentity'),calls[0].filter(c=>c[0]!=='currentIdentity'));assert.equal(tools.length,23);
   }finally{await a.close();await b.close();}
  }
 });
@@ -111,7 +121,7 @@ test('one send_file selects omitted-contact chat before any SDK/file operation, 
   });
   try {
     const tools=(await b.client.listTools()).tools;
-    assert.equal(tools.length,27); assert.equal(tools.filter(t=>t.name==='send_file').length,1);
+    assert.equal(tools.length,23); assert.equal(tools.filter(t=>t.name==='send_file').length,1);
     assert.match(tools.find(t=>t.name==='send_file').description, /under "exports\/final reports" relative to your working directory/);
     assert.match(tools.find(t=>t.name==='send_file').description, /maximum 20 MiB/);
     assert(!tools.some(t=>t.name==='send_file_to_user'));assert(!tools.find(t=>t.name==='send_file').inputSchema.required?.includes('contact'));

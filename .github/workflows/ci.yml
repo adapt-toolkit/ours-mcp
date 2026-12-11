@@ -197,6 +197,9 @@ jobs:
       # runner's working tree for the publish steps below.
       - name: Compute + set nightly version
         id: nightly
+        # Breaking line (MSN-45 principal identities, SDK 7): 3.0.0-nightly.N.
+        env:
+          NIGHTLY_BASE_MAJOR: '3'
         run: OURS_RELEASE_MODE=nightly bash .github/workflows/scripts/bump-versions.sh
       - run: npm run build
       - name: Verify build output

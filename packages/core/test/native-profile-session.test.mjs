@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync,
   rmSync, statSync, writeFileSync,
@@ -104,6 +104,8 @@ function ownerFor(hostState, expectedInstanceId, ownerInstanceId) {
 
 const root = mkdtempSync(join(tmpdir(), 'ours-native-profile-'));
 const daemonState = join(root, 'daemon');
+// Per-identity state directory of the principal-identity daemon layout (STATE_DIR/identities/<sha256(name)>).
+const identityState = (name) => join(daemonState, 'identities', createHash('sha256').update(name).digest('hex'));
 const hostState = join(root, 'host');
 const deliveryState = join(root, 'delivery');
 for (const directory of [daemonState, hostState, deliveryState]) mkdirSync(directory, { mode: 0o700 });
@@ -178,8 +180,8 @@ try {
   assert.equal(missing.result?.isError, true, JSON.stringify(missing));
   assert.match(JSON.stringify(missing), /Native session metadata is missing or invalid/);
 
-  const permanentA = await proxy.call('create_root_identity', {
-    name: 'NativePermanent', bio: '', expose_local: false, local_auto_accept: true,
+  const permanentA = await proxy.call('create_identity', {
+    name: 'NativePermanent', bio: '',
   }, sessionA);
   assert.equal(permanentA.result?.isError, false, JSON.stringify(permanentA));
   const activeA = records(hostState, expectedInstanceId).find((row) => row.value.state === 'active');
@@ -191,22 +193,22 @@ try {
   assert.equal(unboundB.result?.isError, false, JSON.stringify(unboundB));
   assert.match(JSON.stringify(unboundB), /No identity bound/);
   const permanentB = await proxy.call('create_identity', {
-    name: 'NativeSibling', bio: '', expose_local: false, local_auto_accept: true,
+    name: 'NativeSibling', bio: '',
   }, sessionB);
   assert.equal(permanentB.result?.isError, false, JSON.stringify(permanentB));
   const currentA = await proxy.call('current_identity', {}, sessionA);
   assert.match(JSON.stringify(currentA), /NativePermanent/, 'selector A binding survives selector B calls');
 
   const switchedTemp = await proxy.call('create_temporary_identity', {
-    name: 'SwitchedTemporary', bio: '', expose_local: false, local_auto_accept: true,
+    name: 'SwitchedTemporary', bio: '',
   }, sessionA);
   assert.equal(switchedTemp.result?.isError, false, JSON.stringify(switchedTemp));
 
   const temporaryA = await proxy.call('create_temporary_identity', {
-    name: 'NativeTemporary', bio: '', expose_local: false, local_auto_accept: true,
+    name: 'NativeTemporary', bio: '',
   }, sessionA);
   assert.equal(temporaryA.result?.isError, false, JSON.stringify(temporaryA));
-  assert.ok(existsSync(join(daemonState, 'NativeTemporary')));
+  assert.ok(existsSync(identityState('NativeTemporary')));
   const ownerB = records(hostState, expectedInstanceId)
     .find((row) => row.value.state === 'active' && row.value.ownerInstanceId !== ownerA)?.value.ownerInstanceId;
   assert.ok(ownerB && ownerB !== ownerA, 'different selectors use different owner UUIDs');
@@ -231,14 +233,14 @@ try {
       assert.equal(result.error, undefined);
       assert.notEqual(result.status, 0, 'missing/invalid profile must refuse terminal cleanup');
       assert.equal(readFileSync(ownerFor(hostState, expectedInstanceId, ownerA).path, 'utf8'), beforeInvalid, 'failed profile resolution retains owner state');
-      assert.ok(existsSync(join(daemonState, 'NativeTemporary')), 'invalid profile cannot delete server identity state');
+      assert.ok(existsSync(identityState('NativeTemporary')), 'invalid profile cannot delete server identity state');
     }
   } finally { writeFileSync(profilePath, savedProfile, {mode:0o600}); }
   await sessionEnd(proxyEnv, sessionA);
-  assert.ok(!existsSync(join(daemonState, 'NativeTemporary')), 'exact SessionEnd removes owned temporary state');
-  assert.ok(!existsSync(join(daemonState, 'SwitchedTemporary')), 'SessionEnd also removes switched-away temporary identities');
-  assert.ok(existsSync(join(daemonState, 'NativePermanent')), 'SessionEnd preserves permanent state');
-  assert.ok(existsSync(join(daemonState, 'NativeSibling')), 'SessionEnd preserves sibling state');
+  assert.ok(!existsSync(identityState('NativeTemporary')), 'exact SessionEnd removes owned temporary state');
+  assert.ok(!existsSync(identityState('SwitchedTemporary')), 'SessionEnd also removes switched-away temporary identities');
+  assert.ok(existsSync(identityState('NativePermanent')), 'SessionEnd preserves permanent state');
+  assert.ok(existsSync(identityState('NativeSibling')), 'SessionEnd preserves sibling state');
   assert.equal(ownerFor(hostState, expectedInstanceId, ownerA).value.state, 'ended');
   await sessionEnd(proxyEnv, sessionA);
   assert.equal(ownerFor(hostState, expectedInstanceId, ownerA).value.state, 'ended', 'duplicate SessionEnd is idempotent');
@@ -269,7 +271,7 @@ try {
   const chosePending = await proxy.call('choose_identity', { name: 'NativePermanent', force: false }, pendingSession);
   assert.equal(chosePending.result?.isError, false, JSON.stringify(chosePending));
   const pendingTemp = await proxy.call('create_temporary_identity', {
-    name: 'PendingTemporary', bio: '', expose_local: false, local_auto_accept: true,
+    name: 'PendingTemporary', bio: '',
   }, pendingSession);
   assert.equal(pendingTemp.result?.isError, false, JSON.stringify(pendingTemp));
   const pendingRecord = records(hostState, expectedInstanceId)
@@ -279,7 +281,7 @@ try {
   writeFileSync(pendingRecord.path, `${JSON.stringify({ ...pendingRecord.value, state: 'pending' }, null, 2)}\n`, { mode: 0o600 });
   const recoveredPending = await proxy.call('current_identity', {}, pendingSession);
   assert.match(JSON.stringify(recoveredPending), /No identity bound/);
-  assert.ok(!existsSync(join(daemonState, 'PendingTemporary')), 'pending terminal intent is recovered before successor allocation');
+  assert.ok(!existsSync(identityState('PendingTemporary')), 'pending terminal intent is recovered before successor allocation');
   const pendingFresh = JSON.parse(readFileSync(pendingRecord.path, 'utf8'));
   assert.equal(pendingFresh.state, 'active');
   assert.notEqual(pendingFresh.ownerInstanceId, pendingOwner, 'pending recovery keeps the captured owner immutable');

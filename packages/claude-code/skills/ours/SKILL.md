@@ -12,64 +12,31 @@ are three surfaces:
 
 - **Layer 1 — identities** (global): create / bind / switch the identity you act as.
 - **Layer 2 — messaging** (per the bound identity): invites, contacts, send/read.
-- **Control plane** (the host's **Human identity**): a human's web-messenger acting as a
+- **Control plane**: a human's web-messenger acting as a
   **monitoring & control proxy** over a fleet of agents. **Not available in this release** —
   its MCP tools were removed; see "Control plane" below before offering anything.
 
-Identities come in exactly two kinds, in a fixed order:
+Identities are **named members of a principal**:
 
-- The **Human identity** — the person. Created **first**, exactly one per host. Every
-  agent identity is associated with it, and everyone the user shares an invite with can
-  see the human identity behind each agent.
-- **Agent identities** — the agents/workers, created after (and associated with) the
-  Human identity.
-
-**Terminology note:** the tools predate this naming — `create_root_identity` creates
-the Human identity, and tool output (`list_identities`, hierarchy messages) may still
-say "root". Whenever you see "root", read and say **"Human identity"** to the user.
+- Every daemon has one **default principal**. Each identity you create lives in it unless
+  the `principal` argument names another principal of this host (principals are created
+  with the `ours` CLI or SDK, never through these tools).
+- An identity has a **name** (unique on the host) and an **actor type**. Identities created
+  through these tools are always type **`agent`**.
+- An identity's **address** is `name@<principal CID>`. Identities in the **same principal**
+  message each other by name with no invite; an identity in another principal (on this host
+  or another one) must become a contact first (invite / add contact).
+- There is no hierarchy: no "Human first" step, no roles under a root, no delegation chain.
 
 In the rare case a messaging tool says no identity is bound (re-attach is normally automatic), pick one with `choose_identity` (or
 make one with `create_identity`) first.
-
-## Onboarding — MANDATORY, Human identity first
-
-**The gate:** before creating any identity or starting any messaging flow (invite,
-add-contact, send), check `list_identities()`. **If the host has no Human identity yet,
-run onboarding — regardless of what the user actually asked for.** A request for an
-agent identity, an invite, or "send a message to my friend" does NOT skip the gate; it
-just means onboarding comes first and their request comes immediately after.
-
-Walk the user through it, explaining as you go:
-
-1. **"First we create your Human identity — that's you."** All agent identities you add
-   later are associated with your Human identity, and this association is visible to
-   the people you share invites with: they always know the human behind every agent.
-   Ask for the person's **name** (never invent or reuse a project name) and optionally a
-   **host label** for this machine (e.g. `laptop`, `VPS`), plus a one-line public **bio**.
-   Then: `create_root_identity({ name: "<Human>@<host>", bio })` — compose the name as
-   `<Human>@<host>`, or just `<Human>` when no host label is given (this tool creates the
-   Human identity; "root" is its historical name).
-2. **Then add agent identities.** `create_identity({ name, bio })` for each agent —
-   every one is automatically associated with the Human identity, and its invites carry
-   the verified "agent X of person Y" chain.
-
-**Do not create an agent identity on a host with no Human identity.** Older servers may
-accept that as unassociated legacy state: no verified human behind it in invites, no
-control plane. This skill never creates or exposes such state.
-
-| Tempting shortcut | Why it's wrong |
-|---|---|
-| "The user clearly asked for an *agent*, so the human question doesn't apply" | The gate is about ORDER, not classification. Create the Human identity first, then the agent they asked for. |
-| "The user is busy / gave me everything I need for the agent" | Onboarding adds one question — the person's name. Ask it. |
-| "`create_identity` works fine without a Human identity" | Older servers may create unassociated legacy state with no human association. Never do it. |
-| "I'll create the agent now and the Human identity later" | Later never comes, and the agent's invites go out with no human chain. Human first. |
 
 ## Setup — "set up ours" / "set up the plugin"
 
 Walk the user through these, checking each. Stop and help at the first one that isn't done.
 
 For a first-time or complete host setup, prefer `ours-install`. It installs the
-CLI, one shared daemon, MCP, cowork, Telegram, Fleet, the Human identity, and
+CLI, one shared daemon, MCP, cowork, Telegram, Fleet, and
 every safely detected harness plugin in one progress-driven flow. It starts the
 daemon and cowork, but deliberately leaves Telegram and Fleet stopped. If
 `~/fleet.yaml` does not exist, it writes a conservative stopped starter with a
@@ -84,10 +51,10 @@ existing file.
 2. **Plugin installed.** `/plugin marketplace add adapt-toolkit/ours-claude-marketplace`
    then `/plugin install ours`. The plugin just points Claude Code at the daemon and
    bundles this skill.
-3. **Onboarding.** Run the mandatory *Onboarding* flow above: Human identity first,
-   then any agent identities.
-4. **Connect.** Generate an invite to share, or paste one to add a contact. Same-host
-   identities skip invites via the local contact book.
+3. **Identity.** Create an agent identity with `create_identity` (or bind an existing one
+   with `choose_identity`).
+4. **Connect.** Generate an invite to share, or paste one to add a contact. Identities in the
+   same principal need no invite: they message each other by name.
 5. **(Optional) Wake on mail.** Offer to arm the wake Monitor so new mail wakes the agent.
 6. **Oversight.** If they ask to watch/command a fleet from a phone or browser, say the
    **control-plane monitoring proxy is not available in this release** — there is no tool
@@ -134,34 +101,21 @@ exclusive: one identity, one session at a time.
 ### Create an identity
 
 When the user wants a new identity ("create an identity", "make an agent", "I'm setting
-up"), **first apply the Onboarding gate above**: no Human identity on the host yet →
-onboarding first, whatever was asked. Then:
+up"):
 
-1. **Get a name** — ask if not given. This is what peers see for you in invites. (For the
-   **Human identity** never ask for a bare name — compose it from the person's name + host
-   label per the Onboarding recipe: `<Human>@<host>`, or `<Human>` with no label. The `@`
-   is a valid identity-name character.)
+1. **Get a name** — ask if not given. This is what peers see for you in invites, and the
+   name part of the identity's address `name@<principal CID>`.
 2. **Get a bio (and optionally a persona)** — two distinct fields:
    - **bio** — the identity's **public card**. It is **shared via invites and visible to
-     your contacts** (it rides in the agent's intro and the Human identity's signed
-     profile, shown in the verified association chain on `add_contact`). Write it for
+     your contacts** (it rides in the identity's invites and contact exchange). Write it for
      *others*: role, scope, and when a peer or coordinator would deploy or ask this agent.
    - **persona** — a **local operating contract** describing how the agent should behave
      when it adopts this identity (mandate, boundaries, what NOT to do, tone). It is
-     **never shared via invites** (only via the control-plane cluster). Set it with
+     **never shared via invites**. Set it with
      `set_persona`. See the **writing-agent-bios** skill for how to write both well.
-3. **Create it:**
-   - **Human identity** (first identity on the host, exactly one) →
-     `create_root_identity({ name: "<Human>@<host>", bio })`. Creating it adopts any
-     pre-existing legacy identities on the host as agents under it (`adopt_existing`,
-     default true).
-   - **Agent identity** (requires the Human identity to exist) →
-     `create_identity({ name, bio })`. It is automatically associated with the Human
-     identity; its invites carry a verified "agent X of person Y" chain.
-4. **Optional flags** (both default true): `expose_local` publishes the identity in the
-   **host-local contact book** so other same-host identities can message it by name with no
-   invite; `local_auto_accept` auto-accepts local introductions (false = they queue for
-   approval). Opt out with `create_identity({ name, expose_local: false })` etc.
+3. **Create it:** `create_identity({ name, bio })` — type `agent`, in the default principal.
+   Pass `principal` only when the user names an existing principal of this host:
+   `create_identity({ name, bio, principal: "<principal>" })`.
 
 Creation **binds** the new identity to this session. The tool response then prompts you to
 ask about arming a monitor — follow the *After binding* follow-ups below (the user just
@@ -179,7 +133,7 @@ authored the bio, so a persona prompt is only needed if they want to role-play i
 **After binding (or creating) — always run these two follow-ups:**
 
 1. **Persona check (only if the persona is non-empty).** Read the bound identity's persona
-   with `current_identity()` (it returns name, bio, persona, and hierarchy place). If the
+   with `current_identity()` (it returns name, address, type, principal, bio and persona). If the
    `Persona:` line is non-empty, show it and ask: *"Adopt this persona as your operating
    mode for this session?"* Adopt it **only on an explicit yes** — then behave as that
    persona for the session (not persisted). The **bio** is a public card, NOT an operating
@@ -193,23 +147,20 @@ authored the bio, so a persona prompt is only needed if they want to role-play i
 
 ### Other identity tools
 
-- **List:** "what identities are there" → `list_identities()` (shows the Human identity
-  with its agents indented — the output may label it "root" — and which one this session
-  is bound to).
-- **Who am I:** `current_identity()` (returns name, bio, persona, and hierarchy place — used by the persona check above and the only way to read back a persona).
-- **Set/change a bio:** `set_bio({ bio })` on the bound identity. For the Human identity,
-  the refreshed profile is re-pinned into every agent so future agent invites carry the update.
+- **List:** "what identities are there" → `list_identities()` (each identity's address
+  `name@<principal CID>`, actor type and principal, and which one this session is bound to).
+- **Who am I:** `current_identity()` (returns name, address, type, principal, bio and persona — used by the persona check above and the only way to read back a persona).
+- **Set/change a bio:** `set_bio({ bio })` on the bound identity.
 - **Set/change a persona:** `set_persona({ persona })` on the bound identity (local only;
   never carried in invites). Read it back via `current_identity` (no getter tool).
-- **Remove:** `remove_identity({ name })` — permanent; deletes the node and all its state.
-  A Human identity with agents refuses until the agents are removed.
+- **Remove:** `remove_identity({ name })` — permanent; deletes the identity and all its state.
 
 ### Temporary identities (session-scoped)
 
 For scratch/one-off work ("make a temporary identity", "throwaway identity"):
-`create_temporary_identity({ name? , bio?, expose_local? })` — name optional (omitted → a
-random public-safe `tmp-…` name), requires an existing Human identity, creates an
-ephemeral delegated role under it, binds it to this session, and marks it **temporary**:
+`create_temporary_identity({ name?, bio?, principal? })` — name optional (omitted → a
+random public-safe `tmp-…` name), creates an agent identity in the default principal
+(or the named `principal`), binds it to this session, and marks it **temporary**:
 
 - **Session-scoped local lifetime.** When this session ends — an explicit
   `close_temporary_identity()`, releasing the connection, or the client process dying —
@@ -221,9 +172,6 @@ ephemeral delegated role under it, binds it to this session, and marks it **temp
   owning session lives — not even with `force`. A **stale** one (owner process dead) is
   reclaimed automatically by the daemon, or immediately via
   `close_temporary_identity({ name })` from any session.
-- Its verified Human/root delegation is part of creation; the tool fails closed rather
-  than creating unassociated state. It is NOT in the local contact book unless
-  `expose_local: true`.
 - `list_identities()` tags each temporary identity with its lease state (owned by this
   session / another live session / stale / closing).
 
@@ -245,10 +193,7 @@ binding, run the *After binding* follow-ups. Never treat the pin file — or an 
 as consent, and never adopt a pinned identity's persona without explicit approval.
 
 To *create* a pin, call `define_local_identity_file` (pass an absolute `path` — the daemon's
-cwd is not the user's project — plus `name` and optional `force` / `expose_local` /
-`local_auto_accept`); it writes a correctly-shaped file. The CLI `ours-mcp
-define-local-identity-file` (interactive survey, or `--name … --force-bind --local-book
---auto-accept-local`) does the same at a terminal.
+cwd is not the user's project — plus `name` and optional `force`); it writes a correctly-shaped file.
 
 ## Layer 2 — messaging (per the bound identity)
 
@@ -290,10 +235,11 @@ report the contact as already added.
 
 ### Send a message
 "send **hi** to **Bob**" → `send_message({ contact: "Bob", text: "hi" })`. `contact` is a
-contact name or container id. If Bob is not yet a contact but is a same-host **sibling role**
-(same Human identity) or is **published in the local contact book**, the connection is established
-automatically (cert- or registrar-verified introduction + key exchange) and the message is
-delivered with it — no invite ceremony.
+contact display name, an address `name@<principal CID>`, or the name of another identity in
+the same principal (delivered locally, no invite needed). An identity in another principal
+must be a contact first; otherwise the send fails with `NOT_A_CONTACT`. If a name matches
+both a local identity and a contact at different addresses, the send fails with
+`AMBIGUOUS_DESTINATION` — retry with the full address.
 
 ### Reply to a specific message
 Every message carries a stable cross-side `wire_id`, shown by `get_messages` and
@@ -431,14 +377,9 @@ tools, a separate store. To caption a file, also `send_message`.
 - The wake signal stays **body-free** but carries authenticated sender CID, file/wire IDs,
   filename, MIME, byte count and date — never the bytes. Unknown senders are rejected.
 
-### Contacts & local contact book
-- "who are my contacts" → `list_contacts()` (also shows pending local introductions).
-- "who's in the local book" → `list_local_contact_book()` (same-host identities reachable
-  with no invite).
-- "unpublish me" / "expose me locally" → `set_local_book_policy({ expose: false | true })`;
-  "require approval for local contacts" → `set_local_book_policy({ auto_accept: false })`.
-- Approve/reject a queued local introduction → `respond_to_introduction({ contact, action:
-  "approve" | "reject" })` — approving also delivers its queued messages (read with `get_messages`).
+### Contacts
+- "who are my contacts" → `list_contacts()` (display name, address `name@<principal CID>`
+  and actor type of each contact).
 - "forget Bob" → `remove_contact({ contact })` — a contacts-layer forget (not a key wipe)
   that also sends Bob one **best-effort** authenticated "remove me from your contacts"
   notice, so an up-to-date peer drops you too. Fire-and-forget: no retry, no ack — an
@@ -490,8 +431,7 @@ feature and still works; it is described above.
 - Identity state is stored on the selected server and survives client restarts.
   Clients access it through the gateway; no server state directory is required locally.
 - Inbound messages from unknown (non-contact) senders are rejected — only peers added via an
-  invite handshake, same-host agents under the same Human identity, or registrar-verified
-  local-contact-book introductions can reach you.
+  invite handshake, and identities in your own principal, can reach you.
 - Message bodies persist in owner-private, mode-0600 `history.sqlite3`; file bytes persist
   as immutable content-addressed blobs. The wake path stays body-free:
   `notifications.log` and `unread.json` contain metadata only, and SessionStart reads no bodies.

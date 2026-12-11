@@ -5,7 +5,8 @@ import type { OursClient } from '@ours.network/sdk';
 import { runTool, type McpTextResult, type OursClientProvider } from '../tool.js';
 
 const historyQuery = {
-  peer_cid: z.string().min(1).optional().describe('Authenticated peer container id to filter by.'),
+  peer_cid: z.string().min(1).optional().describe('Authenticated peer principal CID to filter by (alone: every identity of that principal).'),
+  peer_identity: z.string().min(1).optional().describe('Remote identity name within peer_cid; only valid together with peer_cid.'),
   direction: z.enum(['in', 'out']).optional().describe('Filter by inbound or outbound direction.'),
   before_seq: z.number().int().positive().optional().describe('Return items with seq below this pagination cursor.'),
   limit: z.number().int().min(1).max(200).optional().describe('Page size from 1 to 200 (default 50).'),
@@ -33,7 +34,7 @@ export function registerHistoryTools(server: ToolRegistry, clientFor: OursClient
   server.tool('bound')(
     'list_history',
     'Search persistent message history for the bound identity, newest first. Filter by ' +
-      'authenticated peer container id and/or direction, and paginate with before_seq. ' +
+      'authenticated peer principal CID (optionally one remote identity of it) and/or direction, and paginate with before_seq. ' +
       'Returns message bodies, read/delivery state, reply metadata, and next_cursor. Read-only.',
     { ...historyQuery, format: z.literal('json').optional().describe('Return compact JSON text for explicit machine parsing.') },
     async ({ format, ...query }, extra) => runTool(clientFor(extra), (c) => c.listHistory(query), (page) => pageResult(page, format)),
@@ -50,7 +51,7 @@ export function registerHistoryTools(server: ToolRegistry, clientFor: OursClient
   server.tool('bound')(
     'list_files',
     'Search persistent file history for the bound identity, newest first. Filter by ' +
-      'authenticated peer container id and/or direction, and paginate with before_seq. ' +
+      'authenticated peer principal CID (optionally one remote identity of it) and/or direction, and paginate with before_seq. ' +
       'Returns metadata and blob provenance, never file bytes. Read-only.',
     historyQuery,
     async (query, extra) => runTool(clientFor(extra), (c) => c.listFiles(query), pageResult),

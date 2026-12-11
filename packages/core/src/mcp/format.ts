@@ -6,28 +6,20 @@
 // became `@ours.network/sdk/connector`. The SDK must not know what an MCP result
 // looks like, so it calls a host hook instead — see THE FRAME CONTRACT below,
 // which is the one thing about this move that can go wrong silently.
-import { accessSync, constants as fsConstants } from 'node:fs';
+import { closeSync, constants as fsConstants, openSync } from 'node:fs';
 
 import type { OursClient } from '@ours.network/sdk';
 
 type IncomingFileMeta = Awaited<ReturnType<OursClient['listIncomingFiles']>>[number];
 type ReceivedFileMeta = Awaited<ReturnType<OursClient['getFiles']>>['files'][number];
 
-// access(2) resolves against the REAL uid/gid and needs +x on every parent, so a
-// daemon-owned 0700 state dir correctly reports unreadable here. No setuid in
-// play, so real == effective and this is exactly what the agent would hit.
-// proxy.ts:104-106, verbatim, and it lives HERE rather than at a call site so the
-// override has ONE home. It forces the readability probe to report unreadable —
-// for agents that must place received files explicitly (sandboxes, shared-uid
-// containers) rather than reach into the daemon's state dir, and it is the seam
-// test/file-save-stream.test.mjs uses to exercise the unreadable branch as a
-// single OS user.
+// Test the same read open the agent would use to access the received file.
 export const FILES_ALWAYS_PROMPT = ['1', 'true', 'yes', 'on'].includes(
   (process.env.OURS_FILES_ALWAYS_PROMPT ?? '').trim().toLowerCase(),
 );
 
 export const canRead = (p: string): boolean => {
-  try { accessSync(p, fsConstants.R_OK); return true; } catch { return false; }
+  try { closeSync(openSync(p, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK)); return true; } catch { return false; }
 };
 
 // ----- unread file rendering -------------------------------------------------

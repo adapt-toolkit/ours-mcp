@@ -12,7 +12,7 @@ test('workspace pin advice does not classify existence or authorize actions', (t
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const state = join(root, 'state');
   mkdirSync(state);
-  writeFileSync(join(root, '.ours-identity'), JSON.stringify({ identity: 'Pinned', expose_local: false }));
+  writeFileSync(join(root, '.ours-identity'), JSON.stringify({ identity: 'Pinned' }));
   const env = { ...process.env, HOME: root, OURS_STATE_DIR: state };
   for (const key of Object.keys(env)) {
     if (key.startsWith('OURS_') && key !== 'OURS_STATE_DIR') delete env[key];
@@ -20,10 +20,10 @@ test('workspace pin advice does not classify existence or authorize actions', (t
   const run = (kind, payload = {}) => JSON.parse(execFileSync(process.execPath, [
     fileURLToPath(new URL('../dist/hooks/runner.js', import.meta.url)), kind,
   ], { env, cwd: root, input: JSON.stringify({ cwd: root, ...payload }), encoding: 'utf8' }));
-  const before = renderIdentityDirective({ identity:'Pinned', expose_local:false });
+  const before = renderIdentityDirective({ identity:'Pinned' });
   assert.equal(run('session-start').hookSpecificOutput, undefined, 'missing gateway fails closed');
   mkdirSync(join(state, 'Pinned'));
-  const after = renderIdentityDirective({ identity:'Pinned', expose_local:false });
+  const after = renderIdentityDirective({ identity:'Pinned' });
   assert.equal(before, after, 'a local directory is not an authority for identity existence');
   assert.match(after, /suggestion, not an authorization/);
   assert.match(after, /daemon tools/);

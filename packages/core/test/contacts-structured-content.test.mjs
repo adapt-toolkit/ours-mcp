@@ -39,27 +39,23 @@ async function callReadTool(result, { name = 'list_contacts', args = {}, expecte
   }
 }
 
-test('default bound contacts preserve annotated text without structured content', async () => {
+test('default bound contacts render name@principalCid plus type without structured content', async () => {
   const result = await callReadTool({
-    contacts: [{ name: 'Peer "One"', container_id: 'A'.repeat(64) }],
-    origins: { ['A'.repeat(64)]: 'invite-id' },
-    pending: [{ name: 'Pending', container_id: 'B'.repeat(64), queued: 2 }],
-    roots: { ['A'.repeat(64)]: { root_name: 'Human', root_cid: 'root-cid', role_id: 'Research' } },
-    degraded: [{ cid: 'A'.repeat(64), name: 'Peer "One"', attempts: 1, queued: 3 }],
-    renames: { ['A'.repeat(64)]: 'Old Peer' },
+    contacts: [
+      { name: 'Peer "One"', principalCid: 'A'.repeat(64), remote: 'one', address: `one@${'A'.repeat(64)}`, type: 'agent' },
+      { name: 'Bot', principalCid: 'A'.repeat(64), remote: 'bot', address: `bot@${'A'.repeat(64)}`, type: 'application' },
+    ],
+    origins: {},
   });
   assert.equal(result.isError, false);
   assert.equal(Object.hasOwn(result, 'structuredContent'), false);
   assert.deepEqual(result, { isError: false, content: [{ type: 'text', text:
-    `Contacts (1):\n• Peer "One" — ${'A'.repeat(64)}  [role "Research" of Human]` +
-    ' — ⚠ keys pending restore (3 queued)' +
-    ' — ⚠ renamed on import (two contacts were named "Old Peer"; do NOT assume the one keeping the bare name is the live one — verify by container id, settle with rename_contact)' +
-    `\n\nPending local introductions (1) — approve/reject with respond_to_introduction:\n• Pending — ${'B'.repeat(64)} (2 queued messages)`,
+    `Contacts (2):\n• Peer "One" — one@${'A'.repeat(64)} (agent)\n• Bot — bot@${'A'.repeat(64)} (application)`,
   }] });
 });
 
 test('default empty contacts preserve existing text without structured content', async () => {
-  const result = await callReadTool({ contacts: [], origins: {}, pending: [], roots: {}, degraded: [], renames: {} });
+  const result = await callReadTool({ contacts: [], origins: {} });
   assert.equal(result.isError, false);
   assert.equal(Object.hasOwn(result, 'structuredContent'), false);
   assert.deepEqual(result, { isError: false, content: [{ type: 'text', text: 'No contacts yet.' }] });
@@ -72,10 +68,15 @@ test('binding errors preserve text and isError without contacts or hidden retry'
   assert.deepEqual(result.content, [{ type: 'text', text: 'No identity bound to this session.' }]);
 });
 
-for (const contacts of [[], [{ name: 'Peer "One"\n二', container_id: 'C'.repeat(64) }]]) {
-  test(`explicit JSON contacts preserve exact values (${contacts.length} contacts)`, async () => {
-    const result = await callReadTool({ contacts, origins: {}, pending: [], roots: {}, degraded: [], renames: {} }, { args: { format: 'json' } });
-    const payload = { contacts };
+const C = 'C'.repeat(64);
+for (const [contacts, expected] of [
+  [[], []],
+  [[{ name: 'Peer "One"\n二', principalCid: C, remote: 'one', address: `one@${C}`, type: 'human' }],
+   [{ name: 'Peer "One"\n二', address: `one@${C}`, principal_cid: C, identity: 'one', type: 'human' }]],
+]) {
+  test(`explicit JSON contacts carry address and type (${contacts.length} contacts)`, async () => {
+    const result = await callReadTool({ contacts, origins: {} }, { args: { format: 'json' } });
+    const payload = { contacts: expected };
     assert.equal(result.isError, false);
     assert.deepEqual(result.structuredContent, payload);
     assert.deepEqual(result.content, [{ type: 'text', text: JSON.stringify(payload) }]);

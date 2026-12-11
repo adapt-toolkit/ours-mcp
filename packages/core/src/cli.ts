@@ -158,7 +158,6 @@ async function main(): Promise<void> {
       return;
     case 'setup':
       throw new Error('ours-mcp no longer owns daemon configuration. Run `ours-daemon config setup` instead.');
-    case 'create-root':
     case 'define-local-identity-file':
     case 'voice-setup':
     case 'voice-status':
