@@ -287,15 +287,39 @@ try {
   assert.notEqual(pendingFresh.ownerInstanceId, pendingOwner, 'pending recovery keeps the captured owner immutable');
 
   const claudeSession = randomUUID();
-  const claudeEnv = { ...proxyEnv, CLAUDE_CODE_SESSION_ID: claudeSession };
+  const claudeEnv = { ...proxyEnv, CLAUDE_CODE_SESSION_ID: claudeSession, CLAUDE_CONFIG_DIR: join(root, 'claude'),
+    OURS_NATIVE_ACTIVATION: randomUUID() };
   const claude = await connectProxy(claudeEnv, 'native-profile-claude-fallback');
+  let retainedAddress;
   try {
     const fallback = await claude.call('list_identities');
     assert.equal(fallback.result?.isError, false, JSON.stringify(fallback));
+    const identity = await claude.call('current_identity');
+    retainedAddress = identity.result?.content?.[0]?.text;
+    assert.match(retainedAddress, /Bound to "session-[a-f0-9]+"/);
+    assert.doesNotMatch(retainedAddress, /TEMPORARY/);
+    const overlapping = await connectProxy({ ...claudeEnv, OURS_NATIVE_ACTIVATION: randomUUID() }, 'overlapping-claude');
+    try {
+      const refused = await overlapping.call('current_identity');
+      assert.match(JSON.stringify(refused), /Another native activation owns this session/);
+    } finally { await stopProxy(overlapping); }
+    await sessionEnd(claudeEnv, claudeSession);
+    const closed = await claude.call('current_identity');
+    assert.match(JSON.stringify(closed), /Native activation has ended/, 'a delayed tool call cannot resurrect an ended activation');
   } finally {
     await stopProxy(claude);
   }
   await sessionEnd(claudeEnv, claudeSession);
+  const resumedEnv = { ...claudeEnv, OURS_NATIVE_ACTIVATION: randomUUID() };
+  const resumedClaude = await connectProxy(resumedEnv, 'resumed-claude');
+  try {
+    const resumed = await resumedClaude.call('current_identity');
+    assert.equal(resumed.result?.content?.[0]?.text, retainedAddress, 'resume rebinds the exact kept identity');
+    await sessionEnd(claudeEnv, claudeSession);
+    assert.equal((await resumedClaude.call('current_identity')).result?.content?.[0]?.text, retainedAddress,
+      'delayed old SessionEnd cannot release the resumed owner');
+  } finally { await stopProxy(resumedClaude); }
+  await sessionEnd(resumedEnv, claudeSession);
 
   const containerState = join(root, 'container');
   mkdirSync(join(containerState, '.mcp'), { recursive: true, mode: 0o700 });
