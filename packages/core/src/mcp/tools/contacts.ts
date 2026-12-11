@@ -128,7 +128,10 @@ export function registerContactsTools(server: ToolRegistry, clientFor: OursClien
   server.tool('contact')(
     'list_contacts',
     'List the contacts the bound identity knows about: display name, address ' +
-      '(remote identity name@principal CID) and actor type.',
+      '(remote identity name@principal CID) and actor type. Contacts are remote ' +
+      'relationships, not the directory of local peers. Use list_identities to ' +
+      'discover identities on this daemon; peers in the same principal can ' +
+      'message each other directly by name without contacts or invites.',
     { format: z.literal('json').optional().describe('Return contacts as JSON text instead of the default human-readable text.') },
     async ({ format }, extra) =>
       runTool(

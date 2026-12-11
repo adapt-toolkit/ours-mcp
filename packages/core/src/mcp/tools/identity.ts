@@ -25,7 +25,6 @@ import {
 } from '@ours.network/sdk';
 import type { OursClient } from '@ours.network/sdk';
 
-import { filterApplicationIdentities } from '../../application-identities.js';
 import type { ApplicationIdentityStore } from '../../application-identities.js';
 import { runTool, textResult, type OursClientProvider } from '../tool.js';
 
@@ -311,9 +310,13 @@ export function registerIdentityTools(
 
   server.tool('inventory')(
     'list_identities',
-    'List identities adopted by this ours-mcp application — name, address ' +
+    'List all identities on the selected daemon — name, address ' +
       '(name@principal CID), actor type and principal — marking which one ' +
-      'is bound to this session and which are in use elsewhere. Temporary ' +
+      'is bound to this session and which are in use elsewhere. This includes ' +
+      'Fleet-managed agents, terminal agents and applications, regardless of ' +
+      'which client created them. Identities in the same principal can message ' +
+      'each other by name without adding contacts. Listing does not bind or ' +
+      'take ownership of another identity. Temporary ' +
       '(session-scoped) identities are tagged with their lease state: owned by this ' +
       'session, owned by another live session, stale (owner gone, pending cleanup), ' +
       'or closing.',
@@ -322,13 +325,9 @@ export function registerIdentityTools(
       runTool(
         clientFor(extra),
         (c) => c.listIdentities(),
-        async (daemonRows) => {
-          const rows = await filterApplicationIdentities(applicationIdentities, daemonRows);
-          if (daemonRows.length === 0) {
-            return textResult('No identities yet. Create one with create_identity.');
-          }
+        (rows) => {
           if (rows.length === 0) {
-            return textResult('No identities are adopted by this application. The daemon contains identities outside this view.');
+            return textResult('No identities yet. Create one with create_identity.');
           }
           const lines = rows.map((row) =>
             `• ${row.name} — ${addressOf(row.name, row.principalCid)} (${row.type}, principal "${row.principal}")` +

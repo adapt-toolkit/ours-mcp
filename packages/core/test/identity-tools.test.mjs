@@ -84,7 +84,7 @@ test('identity tool schemas: no local-book arguments, optional principal', async
   } finally { await c.close(); }
 });
 
-test('list_identities renders a flat list of addresses with type and principal', async () => {
+test('list_identities discovers daemon identities outside this client bookkeeping list', async () => {
   const c = await connect({
     listIdentities: async () => [
       { name: 'alice', displayName: 'alice', type: 'agent', principal: 'default', principalCid: P, exposed: false, temporary: false, session: 'mine' },
@@ -95,8 +95,9 @@ test('list_identities renders a flat list of addresses with type and principal',
   try {
     const r = await c.client.callTool({ name: 'list_identities', arguments: {} });
     assert.equal(r.content[0].text,
-      `Identities (2):\n• alice — alice@${P} (agent, principal "default")  ← this session\n` +
-      `• svc — svc@${Q} (application, principal "secure")`);
+      `Identities (3):\n• alice — alice@${P} (agent, principal "default")  ← this session\n` +
+      `• svc — svc@${Q} (application, principal "secure")\n` +
+      `• hidden — hidden@${P} (agent, principal "default")`);
   } finally { await c.close(); }
 });
 
