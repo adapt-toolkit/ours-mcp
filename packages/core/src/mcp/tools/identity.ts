@@ -299,7 +299,7 @@ export function registerIdentityTools(
           () => c.chooseIdentity({ name, force }),
         ),
         async (r) => {
-          let msg = `Bound to identity "${r.name}" (${r.cid}).`;
+          let msg = `Bound to identity "${r.name}" (${addressOf(r.name, r.principalCid)}).`;
           if (r.switchedFrom) {
             msg += `\n\nSwitched away from "${r.switchedFrom}" — disable any live monitor previously armed for it.`;
           }

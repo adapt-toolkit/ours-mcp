@@ -10,9 +10,9 @@ const A = 'A'.repeat(64);
 const B = 'B'.repeat(64);
 
 const lines = buildContactLines([
-  { name: 'Planner', principalCid: A, remoteName: 'planner', remoteType: 'agent' },
-  { name: 'Messenger', principalCid: B, remoteName: 'messenger', remoteType: 'application' },
-  { name: 'Bot', principalCid: B, remoteName: 'bot', remoteType: 'printer' },
+  { name: 'Planner', principalCid: A, remote: 'planner', type: 'agent' },
+  { name: 'Messenger', principalCid: B, remote: 'messenger', type: 'application' },
+  { name: 'Bot', principalCid: B, remote: 'bot', type: 'printer' },
 ]);
 
 ok(lines.length === 3, 'one line per contact');
@@ -21,7 +21,7 @@ ok(lines[1] === `• Messenger — messenger@${B} (application)`, 'application t
 ok(lines[2] === `• Bot — bot@${B} (printer)`, 'a non-standard type renders verbatim');
 ok(lines[1] !== lines[2] && lines[1].includes(B) && lines[2].includes(B), 'two identities of one principal stay distinct');
 ok(!lines.some((l) => /role|root|DUPLICATE|restore/i.test(l)), 'no root tag, duplicate or restore markers');
-ok(contactAddress({ principalCid: A, remoteName: 'x@y' }) === `x@y@${A}`, 'address is name@cid (parsed on the last @)');
+ok(contactAddress({ principalCid: A, remote: 'x@y' }) === `x@y@${A}`, 'address is name@cid (parsed on the last @)');
 
 console.log(`\ncontact-lines: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

@@ -1,28 +1,3 @@
-// The message-send, file-send and unread-message tools over `@ours.network/sdk`.
-//
-//   send_message  send_file  get_messages
-//
-// Each handler does the three things src/mcp/tool.ts allows and nothing else:
-// take its zod arguments, call ONE SDK operation with the session context, render
-// the typed result. There is no `withScopeAsync`, no `mutatingTx`, no
-// `identities.get` and no hand-built error string in this file — if one appears,
-// the conversion has regressed.
-//
-// ----- WHAT MOVED INTO THE SDK AND MUST NOT BE REPEATED HERE ----------------
-// the established `log('[e2e-route] …')` / `log('[migration] …')` verdict lines and
-// the `send_not_retained` notify-log entry are DAEMON-SCOPED SIDE EFFECTS and
-// travel with the engine — ours-sdk src/api/messaging.ts:100-121 and 198-214 run
-// them. Re-emitting them here would double every route log and write the notify
-// entry twice, which the connector's notification stream reads back.
-//
-// ----- WHAT DID NOT MOVE ----------------------------------------------------
-// Every rendered sentence below. The SDK returns a verdict carrying `wireId`,
-// `cid`, `queued` and `notRetained` and no prose, precisely so the wording stays
-// here. The ONE exception is `kind: 'introduced'`, whose text is FINISHED prose
-// from sendViaSibling / sendViaLocalBook describing an introduction that has
-// already happened. Pass that string straight to textResult
-// and so does this file. Re-deriving those two sentences here is
-// exactly the drift the split exists to prevent.
 import { localFileContext, type FileExecutionContext } from '../file-context.js';
 
 import { z } from 'zod';
@@ -88,16 +63,9 @@ export function registerMessagingTools(
           switch (v.kind) {
             case 'refused':
               return sendResult(
-                `Couldn't send to "${contact}" (wire_id ${v.wireId}): their end-to-end encryption must be ` +
-                `re-established after an upgrade before messages can go through. It was NOT sent and NOT ` +
-                `downgraded to the old channel — the system re-offers the upgrade automatically; try again shortly.`,
+                `Couldn't send to "${contact}" (wire_id ${v.wireId}): the peer’s encryption bundle is unavailable.`,
                 v,
                 true);
-            case 'migrating':
-              return sendResult(
-                `Message queued for "${contact}" (wire_id ${v.wireId}) — an encryption upgrade is completing; ` +
-                `it will send automatically the moment the migration goes active ` +
-                `(${v.queued} message${v.queued === 1 ? '' : 's'} queued).`, v);
             case 'e2e':
               if (v.notRetained) {
                 return sendResult(
@@ -107,16 +75,7 @@ export function registerMessagingTools(
                   'confirm receipt or resend once the contact is confirmed back.', v,
                 );
               }
-              return sendResult(`Message sent to "${contact}" over the upgraded end-to-end session (wire_id ${v.wireId}).`, v);
-            case 'deferred':
-              return sendResult(
-                `Message queued for "${contact}" (wire_id ${v.wireId}) — the contact's encryption keys are being ` +
-                `re-established after an upgrade (contact restore in progress); delivery is automatic once ` +
-                `restored (${v.queued} message${v.queued === 1 ? '' : 's'} queued).`, v);
-            // The contact-miss fallback. `text` is finished prose from the SDK,
-            // so pass it through without rebuilding or rewording it here.
-            case 'introduced':
-              return sendResult(v.text, v);
+              return sendResult(`Message sent to "${contact}" over the end-to-end session (wire_id ${v.wireId}).`, v);
             default:
               return sendResult(`Message sent to "${contact}" (wire_id ${v.wireId}).`, v);
           }
@@ -197,14 +156,7 @@ export function registerMessagingTools(
           switch (v.kind) {
             case 'refused':
               return sendResult(
-                `Couldn't send ${desc} to "${contact}" (wire_id ${v.wireId}): their end-to-end encryption must be ` +
-                `re-established after an upgrade first. It was NOT sent and NOT downgraded; the system re-offers ` +
-                `the upgrade automatically — try again shortly.`, v,
-                true);
-            case 'migrating':
-              return sendResult(
-                `${desc} not sent to "${contact}" yet — an encryption upgrade is completing; retry the file once ` +
-                `the migration goes active (files aren't auto-queued like messages).`, v,
+                `Couldn't send ${desc} to "${contact}" (wire_id ${v.wireId}): the peer’s encryption bundle is unavailable.`, v,
                 true);
             case 'e2e':
               if (v.notRetained) {
@@ -215,16 +167,7 @@ export function registerMessagingTools(
                   're-deliver automatically — confirm receipt or resend it once the contact is confirmed back.', v,
                 );
               }
-              return sendResult(`${desc} sent to "${contact}" over the upgraded end-to-end session (wire_id ${v.wireId}).`, v);
-            // UNREACHABLE for send_file, and present only because FileSendOutcome
-            // is SendOutcome & {…} so it inherits the union member. sendFile has NO
-            // contact-miss fallback: send_file has no `/Unknown contact/` branch
-            // here (ours-sdk src/api/files section, messaging.ts:145-149) — so a file
-            // to a stranger is simply a failure. Rendering the SDK's own finished
-            // prose is the only honest thing to do if that ever changes; inventing a
-            // sentence here would not be.
-            case 'introduced':
-              return sendResult(v.text, v);
+              return sendResult(`${desc} sent to "${contact}" over the end-to-end session (wire_id ${v.wireId}).`, v);
             default:
               return sendResult(`${desc} sent to "${contact}" (wire_id ${v.wireId}).`, v);
           }

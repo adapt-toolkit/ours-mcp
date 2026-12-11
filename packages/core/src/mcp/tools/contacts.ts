@@ -121,9 +121,7 @@ export function registerContactsTools(server: ToolRegistry, clientFor: OursClien
       runTool(
         clientFor(extra),
         (c) => c.addContact({ invite, name }),
-        // `display` is the packet's own choice of label — pending name, else the
-        // inviter's announced name, else the container id.
-        (r) => textResult(`Added contact "${r.display}" (${r.cid}).`),
+        (r) => textResult(`Added contact "${r.display}" (${r.address}).`),
       ),
   );
 
@@ -141,10 +139,10 @@ export function registerContactsTools(server: ToolRegistry, clientFor: OursClien
             const payload = {
               contacts: contacts.map((c) => ({
                 name: c.name,
-                address: contactAddress(c),
+                address: c.address,
                 principal_cid: c.principalCid,
-                identity: c.remoteName,
-                type: c.remoteType,
+                identity: c.remote,
+                type: c.type,
               })),
             };
             return {
@@ -167,12 +165,8 @@ export function registerContactsTools(server: ToolRegistry, clientFor: OursClien
       'contacts, so you can no longer message them and inbound messages from them are ' +
       'rejected. Also sends the peer one best-effort authenticated "remove me from ' +
       'your contacts" notice so a supporting peer drops you too — fire-and-forget: ' +
-      'queued once, never retried or acknowledged, so remote removal is NOT ' +
-      'guaranteed (an offline peer or a dropped packet leaves the removal local-only, ' +
-      'and a pre-0.13 or degraded peer is sent nothing at all). This is a ' +
-      'contacts-layer forget, NOT a key wipe: the per-peer channel ' +
-      'key material persists, so re-adding the same peer reuses the existing encrypted ' +
-      'channel rather than re-handshaking. Identities in the same principal stay ' +
+      'queued once without waiting for confirmation. Removing the last contact from a peer ' +
+      'principal closes its encrypted session. Identities in the same principal stay ' +
       'reachable by name without a contact. Requires a bound identity.',
     { contact: z.string().min(1).describe('Contact name or address (name@principal CID) to remove.') },
     async ({ contact }, extra) =>
@@ -191,7 +185,7 @@ export function registerContactsTools(server: ToolRegistry, clientFor: OursClien
             : r.notified
               ? ' A best-effort removal notice was sent to the peer (delivery and remote removal are not guaranteed).'
               : ' No removal notice was sent (the peer does not support it or is unreachable) — the removal is local-only.';
-          return textResult(`Removed contact "${r.name}" (${r.cid}).${remote}`);
+          return textResult(`Removed contact "${r.name}" (${contactAddress(r)}).${remote}`);
         },
       ),
   );
@@ -212,7 +206,7 @@ export function registerContactsTools(server: ToolRegistry, clientFor: OursClien
         clientFor(extra),
         (c) => c.renameContact({ contact, name }),
         // `from` is the PREVIOUS display name; the new one is the caller's argument.
-        (r) => textResult(`Renamed contact "${r.from}" to "${name}" (${r.cid}).`),
+        (r) => textResult(`Renamed contact "${r.from}" to "${name}" (${contactAddress(r)}).`),
       ),
   );
 }

@@ -42,8 +42,8 @@ async function callReadTool(result, { name = 'list_contacts', args = {}, expecte
 test('default bound contacts render name@principalCid plus type without structured content', async () => {
   const result = await callReadTool({
     contacts: [
-      { name: 'Peer "One"', principalCid: 'A'.repeat(64), remoteName: 'one', remoteType: 'agent' },
-      { name: 'Bot', principalCid: 'A'.repeat(64), remoteName: 'bot', remoteType: 'application' },
+      { name: 'Peer "One"', principalCid: 'A'.repeat(64), remote: 'one', address: `one@${'A'.repeat(64)}`, type: 'agent' },
+      { name: 'Bot', principalCid: 'A'.repeat(64), remote: 'bot', address: `bot@${'A'.repeat(64)}`, type: 'application' },
     ],
     origins: {},
   });
@@ -71,7 +71,7 @@ test('binding errors preserve text and isError without contacts or hidden retry'
 const C = 'C'.repeat(64);
 for (const [contacts, expected] of [
   [[], []],
-  [[{ name: 'Peer "One"\n二', principalCid: C, remoteName: 'one', remoteType: 'human' }],
+  [[{ name: 'Peer "One"\n二', principalCid: C, remote: 'one', address: `one@${C}`, type: 'human' }],
    [{ name: 'Peer "One"\n二', address: `one@${C}`, principal_cid: C, identity: 'one', type: 'human' }]],
 ]) {
   test(`explicit JSON contacts carry address and type (${contacts.length} contacts)`, async () => {

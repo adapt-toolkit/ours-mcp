@@ -7,16 +7,16 @@ export interface ContactLineInput {
   /** CID of the principal that holds the remote identity */
   principalCid: string;
   /** the remote identity's own name inside that principal */
-  remoteName: string;
+  remote: string;
   /** the remote identity's declared actor type (agent, human, application, ...) */
-  remoteType: string;
+  type: string;
 }
 
 /** A contact's address: `name@<principal CID>` (v3 §7.1). */
-export function contactAddress(c: Pick<ContactLineInput, 'principalCid' | 'remoteName'>): string {
-  return `${c.remoteName}@${c.principalCid}`;
+export function contactAddress(c: Pick<ContactLineInput, 'principalCid' | 'remote'>): string {
+  return `${c.remote}@${c.principalCid}`;
 }
 
 export function buildContactLines(items: readonly ContactLineInput[]): string[] {
-  return items.map((c) => `• ${c.name} — ${contactAddress(c)} (${c.remoteType})`);
+  return items.map((c) => `• ${c.name} — ${contactAddress(c)} (${c.type})`);
 }
