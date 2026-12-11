@@ -188,6 +188,18 @@ try {
   assert.ok(activeA);
   assert.equal(statSync(activeA.path).mode & 0o077, 0, 'native record is private');
   const ownerA = activeA.value.ownerInstanceId;
+  const noProof = await connectProxy({ ...proxyEnv, CLAUDE_CODE_SESSION_ID: sessionA }, 'unproven-claude');
+  try {
+    const refused = await noProof.call('current_identity');
+    assert.match(JSON.stringify(refused), /Claude activation could not be verified/);
+  } finally { await stopProxy(noProof); }
+  const unprovenEnd = spawnSync(process.execPath, [cli, 'session-end'], {
+    env: { ...proxyEnv, OURS_NATIVE_HARNESS: 'claude-code' },
+    input: JSON.stringify({ session_id: sessionA }), encoding: 'utf8', timeout: 5000,
+  });
+  assert.notEqual(unprovenEnd.status, 0, 'an unproven Claude end cannot retire a legacy owner');
+  assert.match(unprovenEnd.stderr, /Claude activation could not be verified/);
+  assert.equal(ownerFor(hostState, expectedInstanceId, ownerA).value.state, 'active');
 
   const unboundB = await proxy.call('current_identity', {}, sessionB);
   assert.equal(unboundB.result?.isError, false, JSON.stringify(unboundB));

@@ -6,7 +6,7 @@ import type { OursClient } from '@ours.network/sdk';
 import { ApplicationIdentityStore } from './application-identities.js';
 import { hostProfileFromEnv, validateHostProfile } from './host-profile.js';
 import type { HostProfile } from './host-profile.js';
-import { keepNativeSessionIdentity, nativeClientFor, nativeSessionActivation, observeNativeOwnerEnd } from './native-session.js';
+import { keepNativeSessionIdentity, nativeClientFor, requireClaudeActivation, observeNativeOwnerEnd } from './native-session.js';
 import { createOursMcpServer } from './mcp/server.js';
 import { pushArrivalNotification } from './mcp/push.js';
 import { getBoundIdentity, rememberBinding } from './mcp/tool.js';
@@ -215,7 +215,7 @@ export async function runConnector(options: ConnectorOptions): Promise<void> {
   const clientFor = nativeProfile
     ? async (extra: ToolRequestExtra): Promise<OursClient> => {
         const { session: selector, harness } = nativeSelector(extra);
-        const activation = harness === 'claude-code' ? nativeSessionActivation() : undefined;
+        const activation = harness === 'claude-code' ? requireClaudeActivation() : undefined;
         const selected = await nativeClientFor(nativeProfile, selector, process.env, { activation });
         if (!seeded.has(selected)) {
           if (seed) await seedBinding(selected, identities, seed);

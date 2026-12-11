@@ -36,16 +36,23 @@ export function nativeSessionActivation(env: NodeJS.ProcessEnv = process.env): s
   if (process.platform !== 'linux') return undefined;
   try {
     const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    if (!UUID.test(boot)) return undefined;
     let pid = process.ppid;
     for (let depth = 0; pid > 1 && depth < 16; depth++) {
       const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
       const fields = stat.slice(stat.lastIndexOf(')') + 2).split(/\s+/);
-      if (/(?:^|\/)claude(?:\.exe)?(?: \(deleted\))?$/.test(readlinkSync(`/proc/${pid}/exe`)) && fields[19])
+      if (/(?:^|\/)claude(?:\.exe)?(?: \(deleted\))?$/.test(readlinkSync(`/proc/${pid}/exe`)) && /^\d+$/.test(fields[19] ?? ''))
         return 'p-' + createHash('sha256').update(JSON.stringify([boot, pid, fields[19]])).digest('hex');
       pid = Number(fields[1]);
     }
-  } catch { /* a runtime with no demonstrable process incarnation is unfenced */ }
+  } catch { /* the runtime's process incarnation could not be verified */ }
   return undefined;
+}
+
+export function requireClaudeActivation(env: NodeJS.ProcessEnv = process.env): string {
+  const activation = nativeSessionActivation(env);
+  if (!activation) throw new Error('Claude activation could not be verified.');
+  return activation;
 }
 
 /** The SDK is the sole session-to-identity authority; this only derives its stable lookup handle. */
@@ -254,6 +261,7 @@ export async function nativeClientForAtRoot(
     if (selection.activation !== undefined && !ACTIVATION.test(selection.activation))
       throw new Error('Invalid native activation identifier.');
     let record = await readRecord(path);
+    if (record?.activation && !selection.activation) throw new Error('Claude activation could not be verified.');
     if (selection.existing && record?.state !== 'active') throw new Error('Native activation has ended.');
     if (record?.state === 'active' && record.activation && record.activation !== selection.activation)
       throw new Error('Another native activation owns this session.');

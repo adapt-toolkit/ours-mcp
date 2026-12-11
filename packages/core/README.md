@@ -68,6 +68,9 @@ allocated. A different Claude activation can acquire a fresh owner and recover
 the same kept identity and correspondence. A delayed hook or tool call from the
 ended activation cannot retire or reopen its successor. Explicit temporary
 identities are still cleaned up by release of their exact owner.
+Claude tool admission and SessionEnd require a Fleet-issued activation ID
+or a provable Linux Claude process incarnation. An ordinary Claude process
+whose ancestry cannot be verified has no native MCP owner or end authority.
 If the terminal hook is disabled or never delivered, no terminal cleanup is
 claimed: ordinary MCP recycle and resume recover the existing owner, and its
 protected resources remain available.
