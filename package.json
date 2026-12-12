@@ -18,6 +18,6 @@
   },
   "devDependencies": {
     "@adapt-toolkit/broker": "0.10.12",
-    "@ours.network/sdk": "7.0.0-nightly.2"
+    "@ours.network/sdk": "7.0.0-nightly.3"
   }
 }

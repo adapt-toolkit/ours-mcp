@@ -48,8 +48,8 @@ For a first-time or complete host setup, prefer `ours-install`. It installs the
 CLI, one shared daemon, MCP, cowork, Telegram, Fleet, and
 every safely detected harness plugin in one progress-driven flow. It starts the
 daemon and cowork, but deliberately leaves Telegram and Fleet stopped. If
-`~/fleet.yaml` does not exist, it writes a conservative stopped starter with a
-`FleetCoordinator`, watchdog, and coordinator health loop; it never overwrites an
+`~/fleet.yaml` does not exist, it writes a conservative stopped starter with an
+`Assistant` coordinator Agent, watchdog, and coordinator health loop; it never overwrites an
 existing file.
 
 1. **Daemon running.** Check it with `ours daemon status`. If the stack is
