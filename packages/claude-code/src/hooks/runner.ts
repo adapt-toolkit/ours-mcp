@@ -11,7 +11,7 @@
 // and we emit a benign {continue:true}.
 
 import * as fs from 'node:fs';
-import { hostProfileFromEnv, readHostHookState } from '../host-hooks.mjs';
+import { hostProfileFromEnv, nativeSessionActivation, readHostHookState } from '../host-hooks.mjs';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { resolve, join, dirname } from 'node:path';
@@ -50,8 +50,13 @@ async function loadNetworkState(payload: Record<string, unknown>): Promise<boole
   if (profile === null) return false;
   const nativeSessionId = payload.session_id;
   if (typeof nativeSessionId !== 'string' || !nativeSessionId) throw new Error('Claude hook requires session_id in network mode');
+  const hosted = process.env.OURS_FLEET_HOSTED_SESSION;
+  if (hosted !== undefined && hosted !== nativeSessionId) throw new Error('This Fleet-hosted Claude runtime belongs to another session');
   const appPath = process.env.OURS_MCP_CONFIG || join(process.env.HOME || homedir(), '.ours-mcp', 'config.json');
-  containerState = await readHostHookState({ profile, nativeSessionId, applicationPath: appPath });
+  // Read under this session's own activation (Fleet-issued for a hosted runtime, else the Claude process proof), so a
+  // session Fleet fenced to its activation is read and never re-owned by an activation-less hook.
+  const activation = nativeSessionActivation(process.env);
+  containerState = await readHostHookState({ profile, nativeSessionId, applicationPath: appPath, selection: activation ? { activation } : {} });
   return true;
 }
 

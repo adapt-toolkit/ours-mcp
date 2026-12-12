@@ -83,3 +83,12 @@ test('a roster-named Claude pid yields the proof its own children derive', async
   assert.equal(claudeProcessActivation(0, host(rows)), undefined);
   assert.equal(claudeProcessActivation(60, undefined), undefined);
 });
+
+test('a Fleet-hosted runtime binds only its own marked Claude session', async () => {
+  const { nativeClaudeSession } = await import('../dist/native-session.js');
+  const id = '11111111-2222-3333-4444-555555555555', other = '99999999-8888-7777-6666-555555555555';
+  assert.equal(nativeClaudeSession({ CLAUDE_CODE_SESSION_ID: id }), id);
+  assert.equal(nativeClaudeSession({ CLAUDE_CODE_SESSION_ID: ` ${id} `, OURS_FLEET_HOSTED_SESSION: id }), id);
+  assert.throws(() => nativeClaudeSession({ CLAUDE_CODE_SESSION_ID: other, OURS_FLEET_HOSTED_SESSION: id }), /hosted/);
+  assert.throws(() => nativeClaudeSession({}), /metadata is missing/);
+});

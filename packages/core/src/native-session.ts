@@ -121,6 +121,19 @@ export function claudeProcessActivation(pid: number,
   } catch { return undefined; }
 }
 
+/**
+ * The Claude session an MCP server or hook serves: the host-set CLAUDE_CODE_SESSION_ID. A runtime Fleet hosts for one
+ * exact session also carries that session's UUID as OURS_FLEET_HOSTED_SESSION, and then serves no other session.
+ */
+export function nativeClaudeSession(env: NodeJS.ProcessEnv = process.env): string {
+  const session = (env.CLAUDE_CODE_SESSION_ID ?? '').trim();
+  if (!session) throw new Error('Native session metadata is missing or invalid for this host-profile tool call.');
+  const hosted = env.OURS_FLEET_HOSTED_SESSION;
+  if (hosted !== undefined && hosted !== session)
+    throw new Error('This Fleet-hosted Claude runtime belongs to another session; nothing was done.');
+  return session;
+}
+
 export function requireClaudeActivation(env: NodeJS.ProcessEnv = process.env): string {
   const activation = nativeSessionActivation(env);
   if (!activation) throw new Error('Claude activation could not be verified.');

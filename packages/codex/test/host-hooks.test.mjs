@@ -24,3 +24,19 @@ test('host hooks filter API metadata through local identities without remote MCP
     assert.equal(closed, 1);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('host hooks attach with the caller activation, so an activation-fenced session is read, never re-owned', async () => {
+  const { readHostHookState } = await import('../dist/host-hooks.mjs');
+  const root = mkdtempSync(join(tmpdir(), 'ours-hook-activation-'));
+  const id = '12345678-1234-1234-1234-123456789abc';
+  const applicationPath = join(root, 'custom.json');
+  writeFileSync(applicationPath, JSON.stringify({ version: 1, daemons: {}, instances: { [id]: { identities: [] } } }));
+  const seen = [];
+  try {
+    await readHostHookState({ profile: { expectedInstanceId: id }, nativeSessionId: 'chat', applicationPath, selection: { activation: 'act-1' },
+      clientFor: async (_profile, _session, _root, selection) => { seen.push(selection); return { unread: async () => ({}), listIdentities: async () => [], close: async () => {} }; } });
+    await readHostHookState({ profile: { expectedInstanceId: id }, nativeSessionId: 'chat', applicationPath,
+      clientFor: async (_profile, _session, _root, selection) => { seen.push(selection); return { unread: async () => ({}), listIdentities: async () => [], close: async () => {} }; } });
+    assert.deepEqual(seen, [{ activation: 'act-1' }, {}]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
