@@ -3,11 +3,12 @@ import { ApplicationIdentityStore } from '../../core/src/application-identities.
 import { nativeClientForAtRoot } from '../../core/src/host-client/index.ts';
 
 /** Body-free hook metadata, scoped to this client's adopted identities. */
-export async function readHostHookState({ profile, nativeSessionId, applicationPath, clientFor = nativeClientForAtRoot }) {
+/** `selection` carries the caller's native activation: an activation-fenced session is read under it, never re-owned. */
+export async function readHostHookState({ profile, nativeSessionId, applicationPath, selection = {}, clientFor = nativeClientForAtRoot }) {
   const store = new ApplicationIdentityStore({ instanceId: profile.expectedInstanceId }, { path: applicationPath });
   const identities = await store.list();
   const visible = new Set(identities);
-  const client = await clientFor(profile, nativeSessionId, dirname(applicationPath));
+  const client = await clientFor(profile, nativeSessionId, dirname(applicationPath), selection);
   try {
     const [unread, rows] = await Promise.all([client.unread(), client.listIdentities()]);
     const entries = (Array.isArray(unread?.identities) ? unread.identities : []).flatMap(entry => {
