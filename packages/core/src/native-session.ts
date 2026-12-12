@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -26,27 +27,98 @@ export type NativeIdentityHarness = 'claude-code' | 'codex';
 export type NativeOwnerSelection = { activation?: string; existing?: boolean };
 const ACTIVATION = /^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|p-[0-9a-f]{64})$/;
 
-/** Assert the activation supplied by Fleet or derive it from a Linux Claude ancestor. */
-export function nativeSessionActivation(env: NodeJS.ProcessEnv = process.env): string | undefined {
+/** One process as seen from outside: its parent, a start marker, its executable and argv. */
+export type ClaudeProcessView = { parent: number; start: string; exe: string; argv: string[] };
+/** The host facts the Claude activation proof reads; injectable so every platform branch is testable. */
+export type ClaudeProcessProbe = { boot(): string | undefined; process(pid: number): ClaudeProcessView | undefined };
+
+const statField = (stat: string, index: number) => stat.slice(stat.lastIndexOf(')') + 2).split(/\s+/)[index];
+const linuxProbe: ClaudeProcessProbe = {
+  boot() { const id = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(); return UUID.test(id) ? id : undefined; },
+  process(pid) {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      return { parent: Number(statField(stat, 1)), start: statField(stat, 19) ?? '', exe: readlinkSync(`/proc/${pid}/exe`),
+        argv: readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').filter(Boolean) };
+    } catch { return undefined; }
+  },
+};
+// macOS has no /proc. ps reports the parent, the start time and the full argv; the boot time fixes the incarnation.
+const darwinProbe: ClaudeProcessProbe = {
+  boot() {
+    try { return execFileSync('/usr/sbin/sysctl', ['-n', 'kern.boottime'], { encoding: 'utf8', timeout: 2000 }).trim() || undefined; }
+    catch { return undefined; }
+  },
+  process(pid) {
+    try {
+      const ps = (field: string) => execFileSync('/bin/ps', ['-ww', '-o', `${field}=`, '-p', String(pid)],
+        { encoding: 'utf8', timeout: 2000, env: { ...process.env, LC_ALL: 'C' } }).trim();
+      const args = ps('args');
+      return { parent: Number(ps('ppid')), start: ps('lstart'), exe: ps('comm'), argv: args ? args.split(/\s+/) : [] };
+    } catch { return undefined; }
+  },
+};
+
+const base = (path: string) => path.replace(/ \(deleted\)$/, '').split('/').at(-1) ?? '';
+/**
+ * A Claude Code runtime, however it was installed: the npm launcher (claude / claude.exe), the native installer's
+ * versioned binary (~/.local/share/claude/versions/<version>, started as `claude`), an SDK-bundled binary, or the
+ * older JavaScript CLI run by Node.
+ */
+export function isClaudeProcess(view: Pick<ClaudeProcessView, 'exe' | 'argv'>): boolean {
+  const exe = view.exe.replace(/ \(deleted\)$/, '');
+  if (/^claude(?:\.exe)?$/.test(base(exe)) || /\/claude\/versions\/[^/]+$/.test(exe)) return true;
+  const [first = '', second = ''] = view.argv;
+  if (/^(?:node|bun)(?:\.exe)?$/.test(base(exe)) || /^(?:node|bun)$/.test(base(first)))
+    return /\/@anthropic-ai\/claude-code\/cli\.m?js$/.test(second);
+  // A shell or interpreter named on argv[0] is never the runtime itself.
+  if (/^(?:sh|bash|dash|zsh|fish|env|timeout|python3?)$/.test(base(exe))) return false;
+  return /^claude(?:\.exe)?$/.test(base(first));
+}
+
+/**
+ * Assert the activation supplied by Fleet or derive it from the nearest Claude ancestor's process incarnation.
+ * Only the nearest Claude counts: a process nested in another Claude session never inherits the outer activation.
+ */
+export function nativeSessionActivation(env: NodeJS.ProcessEnv = process.env,
+  probe: ClaudeProcessProbe | undefined = process.platform === 'linux' ? linuxProbe : process.platform === 'darwin' ? darwinProbe : undefined,
+  start = process.ppid): string | undefined {
   const explicit = env.OURS_NATIVE_ACTIVATION;
   if (explicit !== undefined) {
     if (!ACTIVATION.test(explicit)) throw new Error('Invalid native activation identifier.');
     return explicit;
   }
-  if (process.platform !== 'linux') return undefined;
+  if (!probe) return undefined;
   try {
-    const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
-    if (!UUID.test(boot)) return undefined;
-    let pid = process.ppid;
-    for (let depth = 0; pid > 1 && depth < 16; depth++) {
-      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(/\s+/);
-      if (/(?:^|\/)claude(?:\.exe)?(?: \(deleted\))?$/.test(readlinkSync(`/proc/${pid}/exe`)) && /^\d+$/.test(fields[19] ?? ''))
-        return 'p-' + createHash('sha256').update(JSON.stringify([boot, pid, fields[19]])).digest('hex');
-      pid = Number(fields[1]);
+    const boot = probe.boot();
+    if (!boot) return undefined;
+    for (let pid = start, depth = 0; pid > 1 && depth < 16; depth++) {
+      const view = probe.process(pid);
+      if (!view) return undefined;
+      if (isClaudeProcess(view)) {
+        if (!view.start) return undefined;
+        return 'p-' + createHash('sha256').update(JSON.stringify([boot, pid, view.start])).digest('hex');
+      }
+      pid = view.parent;
     }
   } catch { /* the runtime's process incarnation could not be verified */ }
   return undefined;
+}
+
+/**
+ * The activation proof of one known Claude process, the same value its own hooks and MCP server derive. Used when
+ * the host's Claude CLI names the process of a session (its agent roster), to adopt a session that joined before
+ * activation proofs existed. Undefined unless that pid is a Claude runtime now.
+ */
+export function claudeProcessActivation(pid: number,
+  probe: ClaudeProcessProbe | undefined = process.platform === 'linux' ? linuxProbe : process.platform === 'darwin' ? darwinProbe : undefined): string | undefined {
+  if (!probe || !Number.isSafeInteger(pid) || pid <= 1) return undefined;
+  try {
+    const boot = probe.boot();
+    const view = probe.process(pid);
+    if (!boot || !view?.start || !isClaudeProcess(view)) return undefined;
+    return 'p-' + createHash('sha256').update(JSON.stringify([boot, pid, view.start])).digest('hex');
+  } catch { return undefined; }
 }
 
 export function requireClaudeActivation(env: NodeJS.ProcessEnv = process.env): string {
