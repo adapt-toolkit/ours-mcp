@@ -69,10 +69,14 @@ existing file.
 
 ## ours-fleet — persistent harness roles
 
-To report to the Assistant from a participating Claude Code terminal session,
-call `fleet_assistant` on the `ours-fleet` MCP server. Send your report with
-`send_message` on your own Ours MCP server, using the returned `assistant.cid`.
-Read replies in your Ours inbox.
+The host has one Assistant: the identity named `Assistant` on the selected
+Ours daemon. To report to it from a Claude Code terminal session, call
+`fleet_assistant` on the `ours-fleet` MCP server, then use `send_message` on
+your own Ours MCP server with the returned `assistant.cid`. Without that server,
+find `Assistant` with `list_identities` in your own principal and send to its
+address. Replies arrive in your Ours inbox. No setup is needed for this.
+If there is no `Assistant` identity, say so; do not create one or send
+elsewhere.
 
 For fleet setup, configuration, spawning, or oversight, use the installed CLI as
 the version-matched source of truth:
