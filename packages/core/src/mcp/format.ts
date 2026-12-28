@@ -31,7 +31,7 @@ function renderFiles(files: IncomingFileMeta[]): string {
     const voiceTag = file.kind === 'voice_message' ? '🎤 voice message · ' : '';
     lines.push(
       `  • ${voiceTag}${file.filename} (${file.mime}, ${file.size} B) from ${file.from.name} ` +
-      `[${file.status}] {${file.wire_id}} sender_id=${file.from.id}`,
+      `[${file.status}] {${file.wire_id}} sender=${file.from.address}`,
     );
   }
   return `${lines.length} file(s):\n${lines.join('\n')}`;

@@ -18,13 +18,14 @@ import { runTool, textResult, type OursClientProvider } from '../tool.js';
 export function registerProfileTools(server: ToolRegistry, clientFor: OursClientProvider): void {
   server.tool('profile')(
     'set_bio',
-    "Set the bound identity's profile bio (free text).",
+    "Set the bound identity's public bio (free text, at most 4 KB): what this agent is for. Contacts can read it. " +
+      'A contact receives it when an invite is accepted; changing it sends nothing to existing contacts.',
     { bio: z.string().describe('The new bio text (empty string clears it).') },
     async ({ bio }, extra) =>
       runTool(
         clientFor(extra),
         (c) => c.setBio({ bio }),
-        (r) => textResult(`Updated the bio of "${r.identity}".`),
+        (r) => textResult(`Updated the bio of "${r.name}".`),
       ),
   );
 
@@ -39,7 +40,7 @@ export function registerProfileTools(server: ToolRegistry, clientFor: OursClient
       runTool(
         clientFor(extra),
         (c) => c.setPersona({ persona }),
-        (r) => textResult(`Updated the persona of "${r.identity}".`),
+        (r) => textResult(`Updated the persona of "${r.name}".`),
       ),
   );
 }

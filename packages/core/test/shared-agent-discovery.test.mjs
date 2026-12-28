@@ -73,19 +73,19 @@ try {
     if (name === names[0]) await sdk.createIdentity({ name, type: 'agent' });
     else await sdk.createTemporaryIdentity({ name, type: 'agent' });
   }
-  await managedStore.add(names[0]);
-  await terminalStore.add(names[1]);
-  await terminalStore.add(names[2]);
   const identities = await Promise.all(sdks.map(sdk => sdk.currentIdentity()));
+  await managedStore.add(identities[0].id);
+  await terminalStore.add(identities[1].id);
+  await terminalStore.add(identities[2].id);
   assert.equal(new Set(identities.map(row => row.principalCid)).size, 1);
   assert.ok(identities.every(row => row.principal === 'default' && row.type === 'agent'));
-  assert.deepEqual((await sdks[0].listPrincipals()).map(row => row.name), ['default']);
+  assert.deepEqual((await sdks[0].listPrincipals()).map(row => row.handle), ['default']);
   const clients = await Promise.all(sdks.map((sdk, index) => connect(sdk, index === 0 ? managedStore : terminalStore, index === 0)));
   for (let i = 0; i < clients.length; i++) {
     const inventory = await call(clients[i], 'list_identities');
     assert.equal(inventory.isError, false);
     for (const identity of identities) assert.ok(inventory.content[0].text.includes(identity.address), `${names[i]} must discover ${identity.name}`);
-    assert.ok(inventory.content[0].text.includes(`${identities[i].address} (agent, principal "default")`));
+    assert.ok(inventory.content[0].text.includes(`${identities[i].address} (agent, principal "default", ${identities[i].principalName})`));
     assert.match(inventory.content[0].text, /this session/);
     assert.deepEqual((await sdks[i].listContacts()).contacts, []);
   }

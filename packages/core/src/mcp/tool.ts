@@ -52,7 +52,7 @@ export function textResult(text: string, isError = false): McpTextResult {
 // offline hooks and deliberately does not record which SESSION held what
 // (ours-sdk src/identity/lease.ts:52-56), so there is nothing to restore from and
 // there should not be. The old proxy covered this by replaying a synthetic
-// choose_identity; this covers it by remembering the name and re-asserting it once
+// choose_identity; this covers it by remembering the agent ID and re-asserting it once
 // when a call comes back NOT_BOUND.
 //
 // IN MEMORY ONLY, and that is the whole difference from the deleted session-restore
@@ -68,8 +68,8 @@ const managedClients = new WeakSet<OursClient>();
 /** Managed clients never bind or retry behind the supervisor recovery gate. */
 export function markManagedClient(client: OursClient): void { managedClients.add(client); }
 
-const boundIdentities = new WeakMap<OursClient, string>();
-export function rememberBinding(client: OursClient, name: string): void { boundIdentities.set(client, name); }
+const boundIdentities = new WeakMap<OursClient, string>(); // agent id: a rename does not lose the binding
+export function rememberBinding(client: OursClient, agentId: string): void { boundIdentities.set(client, agentId); }
 /** What runTool has learned. The inbox watch reads this rather than asking again. */
 export function getBoundIdentity(client: OursClient): string | null { return boundIdentities.get(client) ?? null; }
 export function forgetBinding(client: OursClient): void { boundIdentities.delete(client); }
@@ -79,7 +79,7 @@ async function reassertBinding(client: OursClient): Promise<boolean> {
   const boundIdentity = getBoundIdentity(client);
   if (!boundIdentity) return false;
   try {
-    await client.chooseIdentity({ name: boundIdentity, force: false });
+    await client.chooseIdentity({ id: boundIdentity, force: false });
     return true;
   } catch {
     forgetBinding(client); // genuinely gone, or held elsewhere — fail closed
@@ -112,13 +112,13 @@ export async function runTool<T>(
     if (err instanceof OursError) return textResult(err.message, true);
     throw err; // a real bug or an outage — let the MCP layer surface it
   }
-  // LEARN THE BOUND NAME, ONCE, FROM THE ONLY SOURCE THAT CANNOT DRIFT: the daemon.
+  // LEARN THE BOUND AGENT ID, ONCE, FROM THE ONLY SOURCE THAT CANNOT DRIFT: the daemon.
   // Fire-and-forget and only while we do not know it, so a bound session pays
   // nothing. This is what feeds reassertBinding above, and it is deliberately NOT a
   // list of which tools rebind — that list would be a second vocabulary, and it
   // would be wrong the first time an operation started or stopped binding.
   if (!managedClients.has(client) && getBoundIdentity(client) === null) {
-    void client.currentIdentity().then((r) => { rememberBinding(client, r.name); }).catch(() => {});
+    void client.currentIdentity().then((r) => { rememberBinding(client, r.id); }).catch(() => {});
   }
   return render(value);
 }

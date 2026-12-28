@@ -39,18 +39,21 @@ async function callReadTool(result, { name = 'list_contacts', args = {}, expecte
   }
 }
 
-test('default bound contacts render name@principalCid plus type without structured content', async () => {
+const contact = (name, id, cid, over = {}) => ({ name, introducedAs: name, principalName: 'u@h', principalCid: cid, agentId: id, address: `${id}@${cid}`, type: 'agent', bio: '', ...over });
+const ONE = '1'.repeat(32), BOT = '2'.repeat(32);
+
+test('default bound contacts render label, address and type without structured content', async () => {
   const result = await callReadTool({
     contacts: [
-      { name: 'Peer "One"', principalCid: 'A'.repeat(64), remote: 'one', address: `one@${'A'.repeat(64)}`, type: 'agent' },
-      { name: 'Bot', principalCid: 'A'.repeat(64), remote: 'bot', address: `bot@${'A'.repeat(64)}`, type: 'application' },
+      contact('Peer "One"', ONE, 'A'.repeat(64)),
+      contact('Bot', BOT, 'A'.repeat(64), { type: 'application' }),
     ],
     origins: {},
   });
   assert.equal(result.isError, false);
   assert.equal(Object.hasOwn(result, 'structuredContent'), false);
   assert.deepEqual(result, { isError: false, content: [{ type: 'text', text:
-    `Contacts (2):\n• Peer "One" — one@${'A'.repeat(64)} (agent)\n• Bot — bot@${'A'.repeat(64)} (application)`,
+    `Contacts (2):\n• Peer "One" @ u@h — ${ONE}@${'A'.repeat(64)} (agent)\n• Bot @ u@h — ${BOT}@${'A'.repeat(64)} (application)`,
   }] });
 });
 
@@ -71,10 +74,10 @@ test('binding errors preserve text and isError without contacts or hidden retry'
 const C = 'C'.repeat(64);
 for (const [contacts, expected] of [
   [[], []],
-  [[{ name: 'Peer "One"\n二', principalCid: C, remote: 'one', address: `one@${C}`, type: 'human' }],
-   [{ name: 'Peer "One"\n二', address: `one@${C}`, principal_cid: C, identity: 'one', type: 'human' }]],
+  [[contact('Peer "One"\n二', ONE, C, { type: 'human', bio: 'Says hi', introducedAs: 'One' })],
+   [{ name: 'Peer "One"\n二', introduced_as: 'One', principal_name: 'u@h', address: `${ONE}@${C}`, agent_id: ONE, principal_cid: C, type: 'human', bio: 'Says hi' }]],
 ]) {
-  test(`explicit JSON contacts carry address and type (${contacts.length} contacts)`, async () => {
+  test(`explicit JSON contacts carry every contact field (${contacts.length} contacts)`, async () => {
     const result = await callReadTool({ contacts, origins: {} }, { args: { format: 'json' } });
     const payload = { contacts: expected };
     assert.equal(result.isError, false);

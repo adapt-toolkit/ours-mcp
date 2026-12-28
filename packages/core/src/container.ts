@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { randomUUID } from 'node:crypto';
 import { readGatewayClientProfile } from '@ours.network/sdk/client';
 import { fileURLToPath } from 'node:url';
+import { identityNamed } from './watch-identities.js';
 
 const [expected, command = 'proxy', ...args] = process.argv.slice(2);
 const profile = readGatewayClientProfile(process.env);
@@ -55,18 +56,20 @@ if (['file-stage', 'file-target', 'file-read', 'file-remove'].includes(command))
         process.stdout.write(JSON.stringify({
           identities: rows.map(row => row.name),
           bindings: rows.filter(row => 'session' in row && (row.session === 'mine' || row.session === 'other-live')).map(row => row.name),
-          unread: { identities: unread.identities.filter(row => typeof row.name === 'string' && visible.includes(row.name)) },
+          unread: { identities: unread.identities.filter(row => typeof row.id === 'string' && visible.includes(row.id)) },
         }) + '\n');
       } else {
         if (args.length > 1 || args[0]?.startsWith('-')) throw new Error('Usage: watch [identity]');
-        const names = args.length ? [args[0]] : visible;
+        const watched = args.length
+          ? [await identityNamed(client, args[0])]
+          : (await client.identities()).filter(row => visible.includes(row.id));
         const abort = new AbortController();
         process.stdin.once('end', () => abort.abort());
         process.stdin.resume();
         for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => abort.abort());
-        await Promise.all(names.map(async identity => {
-          for await (const event of client.watchNotifications(identity, { kinds: ['inbound'], signal: abort.signal })) {
-            process.stdout.write(JSON.stringify({ identity, ...event }) + '\n');
+        await Promise.all(watched.map(async ({ id, name }) => {
+          for await (const event of client.watchNotifications(id, { kinds: ['inbound'], signal: abort.signal })) {
+            process.stdout.write(JSON.stringify({ identity: name, agent_id: id, ...event }) + '\n');
           }
         }));
       }

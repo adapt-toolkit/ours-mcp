@@ -79,9 +79,9 @@ test('all retained tools preserve successful results, structured payloads and SD
  const results={
   listIdentities:[],currentIdentity:{name:'Agent',type:'agent',principal:'default',principalCid:'C'.repeat(64),temporary:false,bio:'',persona:''},
   generateInvite:{mode:'one_time',inviteId:'invite',blob:'fixture'},listInvites:[],revokeInvite:{revoked:false},
-  addContact:{display:'Peer',cid:'PEER'},listContacts:{contacts:[],origins:{}},
-  removeContact:{name:'Peer',cid:'PEER',notified:false},renameContact:{from:'Peer',cid:'PEER'},
-  setBio:{identity:'Agent'},setPersona:{identity:'Agent'},
+  addContact:{contactName:'Peer',agentName:'Peer',principalName:'u@h',address:'ADDRESS',existing:false},listContacts:{contacts:[],origins:{}},
+  removeContact:{name:'Peer',address:'ADDRESS',notified:false},renameContact:{from:'Peer',address:'ADDRESS'},
+  setBio:{id:'ID',name:'Agent'},setPersona:{id:'ID',name:'Agent'},
   sendMessage:{kind:'e2e',wireId:'WIRE'},sendFile:{kind:'e2e',wireId:'WIRE',filename:'x',bytes:1},
   getMessages:{messages:[],remaining:2},listContactCommands:[],sendCommand:{kind:'e2e',wireId:'WIRE'},
   listIncomingFiles:[],getFiles:{text:'files transcript',files:[],mode:'unread',remaining:3},
@@ -101,6 +101,7 @@ test('all retained tools preserve successful results, structured payloads and SD
    for(const tool of tools){
     const args={};for(const key of tool.inputSchema.required??[]){const p=tool.inputSchema.properties[key];args[key]=p.enum?.[0]??(p.type==='string'?'fixture':null);}
     if(tool.name==='send_file')args.data_base64='eA==';
+    if('address' in tool.inputSchema.properties)args.contact='fixture';
     const left=await a.client.callTool({name:tool.name,arguments:args});
     const right=await b.client.callTool({name:tool.name,arguments:args});
     assert.deepEqual(right,left,`${tool.name} ${failing?'error':'success'} parity`);
@@ -127,7 +128,7 @@ test('one send_file selects omitted-contact chat before any SDK/file operation, 
     assert(!tools.some(t=>t.name==='send_file_to_user'));assert(!tools.find(t=>t.name==='send_file').inputSchema.required?.includes('contact'));
     for(const args of [{contact:null,path:'x'},{contact:'',path:'x'},{contact:'  ',path:'x'},{contact:42,path:'x'},
       {path:'x',destination:'current_chat'},{path:'x',recipient:'Alice'},{path:'x',request_id:'old'},
-      {path:'x',contact:'Alice',destination:'current_chat'}]){
+      {path:'x',contact:'Alice',destination:'current_chat'},{path:'x',address:''}]){
       assert.equal((await b.client.callTool({name:'send_file',arguments:args})).isError,true);
     }
     assert.equal(admits,0);assert.deepEqual(sdkCalls,[]);assert.deepEqual(fileCalls,[]);assert.deepEqual(sent,[]);
@@ -147,7 +148,7 @@ test('chat sink failure attempts once; missing contact on non-opt-in and standal
   const b=await connect({},true),c=await connect({},false);
   try {
     assert.equal((await a.client.callTool({name:'send_file',arguments:{path:'x'}})).isError,true);assert.equal(calls,1);
-    for(const x of [b,c])for(const args of [{path:'x'},{contact:'Peer',path:'x',destination:'current_chat'}])
+    for(const x of [b,c])for(const args of [{path:'x'},{contact:'Peer',address:'A',path:'x'},{contact:'Peer',path:'x',destination:'current_chat'}])
       assert.equal((await x.client.callTool({name:'send_file',arguments:args})).isError,true);
   }finally{await a.close();await b.close();await c.close();}
 });

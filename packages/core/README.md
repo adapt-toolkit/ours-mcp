@@ -82,10 +82,13 @@ daemon inventory, including Fleet-managed agents, terminal agents and applicatio
 actors such as Cowork and Telegram. MCP-created identities have type `agent` and
 use the default Principal unless another Principal is explicitly selected.
 Agents in the same Principal can message each other by name without invites.
+Every identity has a permanent address, `<agent ID>@<principal CID>`; its name is a
+label that can change. Tools that take a contact have two separate inputs,
+`contact` (a name) and `address`, and need exactly one.
 Neither discovery nor messaging changes another session's binding or ownership.
 
 ours-mcp separately tracks the identities used by this client for notification
-bookkeeping. Fresh bookkeeping starts empty, but existing daemon identities are
+bookkeeping, by agent ID, so a rename changes nothing here. Fresh bookkeeping starts empty, but existing daemon identities are
 still discoverable. Creating an identity or successfully calling `choose_identity`
 records it; closing or removing one deletes its bookkeeping entry.
 
@@ -97,7 +100,7 @@ with `OURS_MCP_CONFIG`. Its versioned shape is:
   "version": 1,
   "daemons": {
     "/absolute/daemon/state-dir": {
-      "identities": ["BuildBot"]
+      "identities": ["7c1e0a94d2b84f6e9a3355b0c8d1f27e"]
     }
   }
 }
@@ -105,7 +108,8 @@ with `OURS_MCP_CONFIG`. Its versioned shape is:
 
 This list is client bookkeeping, not a discovery or authorization boundary.
 `choose_identity` still checks the daemon's binding rules and records the identity
-on success. Idempotent close/remove cleans vanished bookkeeping entries. The
+on success. A failed bookkeeping write is logged and never undoes the daemon
+operation. The
 list neither creates identities of type `application` nor selects a Principal.
 
 ## Compatibility CLI
@@ -115,7 +119,9 @@ delegate argv, stdio, and exit status to `ours-daemon`. The `ours-daemon` execut
 must be on `PATH`, or its exact path may be provided through `OURS_DAEMON_CLI`. No
 command falls back to an embedded daemon.
 
-`ours-mcp watch [identity]` streams inbound JSON Lines. With no identity argument,
+`ours-mcp watch [identity]` streams inbound JSON Lines with the identity's name
+and `agent_id`. The name selects the identity at the start; a later rename does
+not stop the watch. With no identity argument,
 only live identities in the selected daemon's ours-mcp application list are
 watched.
 
@@ -134,9 +140,8 @@ that finds old packet state refuses startup without changing it. Operators may
 back it up and must remove it themselves before starting clean; installers never
 delete identity state implicitly.
 
-The SDK dependency is pinned to the published thin client `3.8.1-nightly.9`.
-Native integration tests use `@ours.network/daemon@3.8.1-nightly.1` as a development
-dependency. Production MCP installs do not include a daemon; operators install
+The SDK dependency is pinned to an exact published version in `package.json`.
+Native integration tests use `@ours.network/daemon` as a development dependency. Production MCP installs do not include a daemon; operators install
 and manage `ours-daemon` separately.
 
 ## Typed commands
@@ -206,11 +211,11 @@ SSH-tunnel profiles continue to work.
 `createManagedOursMcpServer` accepts an optional `currentChatFile` callback.
 The trusted host can also provide `currentChatFileDirectory` to advertise its
 configured export folder and the 20 MiB limit in the tool description.
-With this opt-in, the existing strict `send_file` schema makes `contact`
-optional: only its absence routes a path-based send to the callback. A supplied
-contact retains ordinary Ours transport; invalid/unknown fields fail before
+With this opt-in, the existing strict `send_file` schema makes both `contact`
+and `address` optional: only the absence of both routes a path-based send to the callback. A supplied
+recipient retains ordinary Ours transport; invalid/unknown fields fail before
 admission or file I/O. Chat sending rejects inline bytes and Ours reply fields.
-Without the callback, standalone and managed servers still require contact.
+Without the callback, standalone and managed servers still require a recipient.
 The exported `MANAGED_FILE_DELIVERY_VERSION = 1` lets Fleet reject incompatible
 installed packages. The callback runs within the existing managed lifecycle
 admission and receives the standard MCP cancellation signal. One callback call

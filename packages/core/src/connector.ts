@@ -80,9 +80,9 @@ export class ArrivalWatcher {
         log(`[${known}] watching for arrivals`);
       }
 
-      const name = this.bound;
+      const agentId = this.bound;
       try {
-        for await (const event of this.client.watchNotifications(name, {
+        for await (const event of this.client.watchNotifications(agentId, {
           kinds: ['inbound'],
           signal: this.abort.signal,
         })) {
@@ -92,15 +92,15 @@ export class ArrivalWatcher {
             ? `new file ${value.filename ?? '?'} from ${value.from ?? '?'}`
             : `new message from ${value.from ?? '?'}`;
           pushArrivalNotification(this.server, summary, (what, error) =>
-            log(`[${name}] ${what} failed: ${String(error)}`));
-          if (getBoundIdentity(this.client) !== name) {
+            log(`[${agentId}] ${what} failed: ${String(error)}`));
+          if (getBoundIdentity(this.client) !== agentId) {
             this.bound = null;
             break;
           }
         }
       } catch (error) {
         if (this.stopped) return;
-        log(`[${name}] arrival watch stopped (${String(error)}) — tool calls still work; retrying`);
+        log(`[${agentId}] arrival watch stopped (${String(error)}) — tool calls still work; retrying`);
         this.bound = null;
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
@@ -115,7 +115,7 @@ async function seedBinding(
 ): Promise<void> {
   try {
     const existing = await client.currentIdentity();
-    rememberBinding(client, existing.name);
+    rememberBinding(client, existing.id);
     log(`[${existing.name}] existing session binding takes precedence over OURS_BIND_IDENTITY=${JSON.stringify(name)}`);
     return;
   } catch (error) {
@@ -125,19 +125,14 @@ async function seedBinding(
     }
   }
 
-  let wasVisible = false;
   try {
-    wasVisible = await identities.has(name);
-    if (!wasVisible) await identities.add(name);
     const bound = await client.chooseIdentity({ name, force: false });
-    rememberBinding(client, bound.name);
+    rememberBinding(client, bound.id);
+    try { await identities.add(bound.id); } catch (error) {
+      log(`could not update this application's identity list: ${String(error)}`);
+    }
     log(`[${bound.name}] bound from OURS_BIND_IDENTITY and adopted by ours-mcp`);
   } catch (error) {
-    if (!wasVisible) {
-      try { await identities.remove(name); } catch (rollbackError) {
-        log(`could not roll back OURS_BIND_IDENTITY adoption for ${JSON.stringify(name)}: ${String(rollbackError)}`);
-      }
-    }
     log(
       `OURS_BIND_IDENTITY=${JSON.stringify(name)}: not bound ` +
       `(${error instanceof Error ? error.message : String(error)}) — this session starts UNBOUND.`,
@@ -225,7 +220,7 @@ export async function runConnector(options: ConnectorOptions): Promise<void> {
             // Explicit and legacy Fleet bindings are left to their owners. A
             // new Claude selector uses its one persistent SDK session mapping.
             const kept = bound ?? await keepNativeSessionIdentity(selected, nativeProfile, harness, selector);
-            rememberBinding(selected, kept.name);
+            rememberBinding(selected, kept.id);
           }
           seeded.add(selected);
         }
