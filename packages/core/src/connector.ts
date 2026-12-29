@@ -9,7 +9,7 @@ import type { HostProfile } from './host-profile.js';
 import { keepNativeSessionIdentity, nativeClaudeSession, nativeClientFor, requireClaudeActivation, observeNativeOwnerEnd } from './native-session.js';
 import { createOursMcpServer } from './mcp/server.js';
 import { pushArrivalNotification } from './mcp/push.js';
-import { getBoundIdentity, rememberBinding } from './mcp/tool.js';
+import { getBoundIdentity, onBindingChange, rememberBinding } from './mcp/tool.js';
 import type { ToolRequestExtra } from './mcp/tool.js';
 
 export type ExternalConnectorSelection = Readonly<{
@@ -80,29 +80,36 @@ export class ArrivalWatcher {
         log(`[${known}] watching for arrivals`);
       }
 
-      const name = this.bound;
+      const agentId = this.bound;
+      // A switch ends this watch at once: nothing that arrives for the previous
+      // agent may be announced to a session that no longer acts as it.
+      const switched = new AbortController();
+      const current = (): boolean => getBoundIdentity(this.client) === agentId;
+      const stopWatching = onBindingChange(this.client, () => { if (!current()) switched.abort(); });
       try {
-        for await (const event of this.client.watchNotifications(name, {
+        if (!current()) { this.bound = null; continue; }
+        for await (const event of this.client.watchNotifications(agentId, {
           kinds: ['inbound'],
-          signal: this.abort.signal,
+          signal: AbortSignal.any([this.abort.signal, switched.signal]),
         })) {
           if (this.stopped) return;
+          if (!current()) break;
           const value = event as unknown as { event?: string; from?: string; filename?: string };
           const summary = value.event === 'file_received'
             ? `new file ${value.filename ?? '?'} from ${value.from ?? '?'}`
             : `new message from ${value.from ?? '?'}`;
           pushArrivalNotification(this.server, summary, (what, error) =>
-            log(`[${name}] ${what} failed: ${String(error)}`));
-          if (getBoundIdentity(this.client) !== name) {
-            this.bound = null;
-            break;
-          }
+            log(`[${agentId}] ${what} failed: ${String(error)}`));
         }
+        if (!current()) this.bound = null;
       } catch (error) {
         if (this.stopped) return;
-        log(`[${name}] arrival watch stopped (${String(error)}) — tool calls still work; retrying`);
+        if (!current()) { this.bound = null; continue; }
+        log(`[${agentId}] arrival watch stopped (${String(error)}) — tool calls still work; retrying`);
         this.bound = null;
         await new Promise((resolve) => setTimeout(resolve, 1000));
+      } finally {
+        stopWatching();
       }
     }
   }
@@ -115,7 +122,7 @@ async function seedBinding(
 ): Promise<void> {
   try {
     const existing = await client.currentIdentity();
-    rememberBinding(client, existing.name);
+    rememberBinding(client, existing.id);
     log(`[${existing.name}] existing session binding takes precedence over OURS_BIND_IDENTITY=${JSON.stringify(name)}`);
     return;
   } catch (error) {
@@ -125,19 +132,14 @@ async function seedBinding(
     }
   }
 
-  let wasVisible = false;
   try {
-    wasVisible = await identities.has(name);
-    if (!wasVisible) await identities.add(name);
     const bound = await client.chooseIdentity({ name, force: false });
-    rememberBinding(client, bound.name);
+    rememberBinding(client, bound.id);
+    try { await identities.add(bound.id); } catch (error) {
+      log(`could not update this application's identity list: ${String(error)}`);
+    }
     log(`[${bound.name}] bound from OURS_BIND_IDENTITY and adopted by ours-mcp`);
   } catch (error) {
-    if (!wasVisible) {
-      try { await identities.remove(name); } catch (rollbackError) {
-        log(`could not roll back OURS_BIND_IDENTITY adoption for ${JSON.stringify(name)}: ${String(rollbackError)}`);
-      }
-    }
     log(
       `OURS_BIND_IDENTITY=${JSON.stringify(name)}: not bound ` +
       `(${error instanceof Error ? error.message : String(error)}) — this session starts UNBOUND.`,
@@ -201,7 +203,7 @@ export async function runConnector(options: ConnectorOptions): Promise<void> {
   let server!: ReturnType<typeof createOursMcpServer>;
   const watchers = new Set<ArrivalWatcher>();
   const nativeWatchers = new Map<string, { client: OursClient; watcher: ArrivalWatcher }>();
-  const seeded = new WeakSet<OursClient>();
+  const seeded = new WeakMap<OursClient, Promise<void>>();
   const nativeSelector = (extra: ToolRequestExtra) => {
     const metadata = extra._meta as Record<string, unknown> | undefined;
     if (metadata && Object.hasOwn(metadata, 'threadId')) {
@@ -215,9 +217,13 @@ export async function runConnector(options: ConnectorOptions): Promise<void> {
         const { session: selector, harness } = nativeSelector(extra);
         const activation = harness === 'claude-code' ? requireClaudeActivation() : undefined;
         const selected = await nativeClientFor(nativeProfile, selector, process.env, { activation });
-        if (!seeded.has(selected)) {
-          if (seed) await seedBinding(selected, identities, seed);
-          else if (harness === 'claude-code') {
+        // Once per client, and every first call waits for it: a second start-up binding
+        // could otherwise arrive after a choose_identity and undo it.
+        let ready = seeded.get(selected);
+        if (!ready) {
+          ready = (async () => {
+            if (seed) return seedBinding(selected, identities, seed);
+            if (harness !== 'claude-code') return;
             const bound = await selected.currentIdentity().catch(error => {
               if (error?.code === 'NOT_BOUND') return undefined;
               throw error;
@@ -225,10 +231,12 @@ export async function runConnector(options: ConnectorOptions): Promise<void> {
             // Explicit and legacy Fleet bindings are left to their owners. A
             // new Claude selector uses its one persistent SDK session mapping.
             const kept = bound ?? await keepNativeSessionIdentity(selected, nativeProfile, harness, selector);
-            rememberBinding(selected, kept.name);
-          }
-          seeded.add(selected);
+            rememberBinding(selected, kept.id);
+          })();
+          seeded.set(selected, ready);
+          ready.catch(() => seeded.delete(selected)); // the next call tries again
         }
+        await ready;
         const existing = nativeWatchers.get(selector);
         if (existing?.client !== selected) {
           existing?.watcher.stop();

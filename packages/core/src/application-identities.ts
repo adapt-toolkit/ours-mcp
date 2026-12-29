@@ -3,6 +3,8 @@ import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 
+import { isAgentId } from '@ours.network/sdk/agents';
+
 export const APPLICATION_IDENTITIES_VERSION = 1 as const;
 export const APPLICATION_IDENTITIES_ENV = 'OURS_MCP_CONFIG';
 
@@ -76,7 +78,7 @@ async function writeConfigAtomic(path: string, config: ApplicationIdentityConfig
   }
 }
 
-/** Application-local identity visibility bookkeeping, never authorization or selection state. */
+/** Agent IDs this application works with: visibility bookkeeping, never authorization or selection state. */
 export class ApplicationIdentityStore {
   readonly stateDir: string | null;
   readonly instanceId: string | null;
@@ -107,32 +109,32 @@ export class ApplicationIdentityStore {
     return [...(this.rows(config)[this.key()]?.identities ?? [])];
   }
 
-  async has(name: string): Promise<boolean> { return (await this.list()).includes(name); }
+  async has(agentId: string): Promise<boolean> { return (await this.list()).includes(agentId); }
 
-  async add(name: string): Promise<void> {
-    if (!name) throw new Error('Cannot add an empty identity name to ours-mcp.');
+  async add(agentId: string): Promise<void> {
+    if (!isAgentId(agentId)) throw new Error('ours-mcp keeps identities by agent ID.');
     const config = await readConfig(this.path);
     const rows = this.rows(config);
     const key = this.key();
     const identities = rows[key]?.identities ?? [];
-    if (identities.includes(name)) return;
-    rows[key] = { identities: [...identities, name].sort() };
+    if (identities.includes(agentId)) return;
+    rows[key] = { identities: [...identities, agentId].sort() };
     await writeConfigAtomic(this.path, config);
   }
 
-  async remove(name: string): Promise<void> {
+  async remove(agentId: string): Promise<void> {
     const config = await readConfig(this.path);
     const rows = this.rows(config);
     const key = this.key();
     const current = rows[key];
-    if (!current?.identities.includes(name)) return;
-    const identities = current.identities.filter((candidate) => candidate !== name);
+    if (!current?.identities.includes(agentId)) return;
+    const identities = current.identities.filter((candidate) => candidate !== agentId);
     if (identities.length === 0) delete rows[key]; else rows[key] = { identities };
     await writeConfigAtomic(this.path, config);
   }
 }
 
-export async function filterApplicationIdentities<T extends { name: string }>(store: ApplicationIdentityStore, daemonRows: readonly T[]): Promise<T[]> {
+export async function filterApplicationIdentities<T extends { id: string }>(store: ApplicationIdentityStore, daemonRows: readonly T[]): Promise<T[]> {
   const visible = new Set(await store.list());
-  return daemonRows.filter((row) => visible.has(row.name));
+  return daemonRows.filter((row) => visible.has(row.id));
 }

@@ -9,6 +9,7 @@ import type { NotificationEvent } from '@ours.network/sdk';
 import { ApplicationIdentityStore, filterApplicationIdentities } from './application-identities.js';
 import { hostProfileFromEnv } from './host-profile.js';
 import { nativeClientFor, endNativeSession, nativeSessionActivation, requireClaudeActivation } from './native-session.js';
+import { identityNamed, type WatchedIdentity } from './watch-identities.js';
 import type { ConnectorOptions } from './connector.js';
 
 declare const __OURS_VERSION__: string;
@@ -75,16 +76,16 @@ async function runSessionEnd(): Promise<void> {
   await endNativeSession(profile, sessionId, process.env, activation);
 }
 
-function jsonNotification(identity: string, event: NotificationEvent): string {
-  return JSON.stringify({ identity, ...event });
+function jsonNotification(identity: WatchedIdentity, event: NotificationEvent): string {
+  return JSON.stringify({ identity: identity.name, agent_id: identity.id, ...event });
 }
 
 async function watchIdentity(
   client: Awaited<ReturnType<typeof attachOursClient>>,
-  identity: string,
+  identity: WatchedIdentity,
   signal: AbortSignal,
 ): Promise<void> {
-  for await (const event of client.watchNotifications(identity, { kinds: ['inbound'], signal })) {
+  for await (const event of client.watchNotifications(identity.id, { kinds: ['inbound'], signal })) {
     out(jsonNotification(identity, event));
   }
 }
@@ -99,19 +100,16 @@ async function runWatch(args: string[]): Promise<void> {
   const client = await nativeClientFor(profile, (process.env.CLAUDE_CODE_SESSION_ID ?? '').trim(), process.env,
     { activation: requireClaudeActivation() });
   const requested = args[0]?.trim();
-  let names: string[];
-  if (requested) {
-    names = [requested];
-  } else {
-    names = (await filterApplicationIdentities(identities, await client.identities())).map((row) => row.name);
-  }
+  const watched: WatchedIdentity[] = requested
+    ? [await identityNamed(client, requested)]
+    : await filterApplicationIdentities(identities, await client.identities());
 
   const abort = new AbortController();
   process.once('SIGINT', () => abort.abort());
   process.once('SIGTERM', () => abort.abort());
-  err(`ours-mcp watch: ${names.length === 0 ? 'no application identities' : `watching ${names.join(', ')}`}`);
+  err(`ours-mcp watch: ${watched.length === 0 ? 'no application identities' : `watching ${watched.map((row) => row.name).join(', ')}`}`);
   try {
-    await Promise.all(names.map((name) => watchIdentity(client, name, abort.signal)));
+    await Promise.all(watched.map((row) => watchIdentity(client, row, abort.signal)));
   } finally {
     await client.close();
   }

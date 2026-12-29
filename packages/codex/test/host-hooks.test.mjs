@@ -9,12 +9,12 @@ test('host hooks filter API metadata through local identities without remote MCP
   const root = mkdtempSync(join(tmpdir(), 'ours-hook-api-'));
   const id = '12345678-1234-1234-1234-123456789abc';
   const applicationPath = join(root, 'custom.json');
-  writeFileSync(applicationPath, JSON.stringify({ version: 1, daemons: {}, instances: { [id]: { identities: ['Visible'] } } }));
+  writeFileSync(applicationPath, JSON.stringify({ version: 1, daemons: {}, instances: { [id]: { identities: ['1'.repeat(32)] } } }));
   let closed = 0;
   try {
     const state = await readHostHookState({ profile: { expectedInstanceId: id }, nativeSessionId: 'chat', applicationPath, clientFor: async () => ({
-      unread: async () => ({ identities: [{ name: 'Visible', count: 1, recent: [{ from: 'sender', text: 'secret' }] }, { name: 'Hidden', count: 1 }] }),
-      listIdentities: async () => [{ name: 'Visible', session: 'mine' }, { name: 'Hidden', session: 'other-live' }],
+      unread: async () => ({ identities: [{ id: '1'.repeat(32), name: 'Visible', count: 1, recent: [{ from: 'sender', text: 'secret' }] }, { id: '2'.repeat(32), name: 'Hidden', count: 1 }] }),
+      listIdentities: async () => [{ id: '1'.repeat(32), name: 'Visible', session: 'mine' }, { id: '2'.repeat(32), name: 'Hidden', session: 'other-live' }],
       close: async () => { closed++; },
     }) });
     assert.deepEqual(state.identities, ['Visible']);

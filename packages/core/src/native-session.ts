@@ -159,7 +159,7 @@ export async function keepNativeSessionIdentity(
   const request = { harness, sessionHandle: nativeIdentityHandle(profile, harness, nativeSessionId, env), persistent: true };
   const identity = await client.ensureSessionIdentity(request);
   const current = await client.currentIdentity();
-  if (identity.temporary || current.temporary || current.name !== identity.name || current.principalCid !== identity.principalCid
+  if (identity.temporary || current.temporary || current.address !== identity.address
       || current.principal !== 'default' || current.type !== 'agent')
     throw new Error('The kept native identity could not be verified.');
   return current;

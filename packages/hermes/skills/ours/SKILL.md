@@ -30,9 +30,12 @@ Identities are **named members of a principal**:
 - Every daemon has one **default principal**. Each identity you create lives in it unless
   the `principal` argument names another principal of this host (principals are created
   with the `ours` CLI or SDK, never through these tools).
-- An identity has a **name** (unique on the host) and an **actor type**. Identities created
+- An identity has a permanent random **agent ID**, a **name** (a label, unique among the
+  identities on the host; it can be changed) and an **actor type**. Identities created
   through these tools are always type **`agent`**.
-- An identity's **address** is `name@<principal CID>`. Identities in the **same principal**
+- An identity's **address** is `<agent ID>@<principal CID>`. It never changes. People see the
+  label `agent name @ principal name`, for example `Assistant @ vitaly@macbook`; never split a
+  label to build an address, and never treat a name as proof of who somebody is. Identities in the **same principal**
   message each other by name with no invite; an identity in another principal (on this host
   or another one) must become a contact first (invite / add contact).
 - There is no hierarchy: no "Human first" step, no roles under a root, no delegation chain.
@@ -118,11 +121,12 @@ exclusive: one identity, one session at a time.
 When the user wants a new identity ("create an identity", "make an agent", "I'm setting
 up"):
 
-1. **Get a name** — ask if not given. This is what peers see for you in invites, and the
-   name part of the identity's address `name@<principal CID>`.
+1. **Get a name** — ask if not given. This is the label peers see for you in new invites. It is not
+   part of the identity's address.
 2. **Get a bio (and optionally a persona)** — two distinct fields:
-   - **bio** — the identity's **public card**. It is **shared via invites and visible to
-     your contacts** (it rides in the identity's invites and contact exchange). Write it for
+   - **bio** — the identity's **public card**. It is **visible to your contacts**: each
+     contact receives it when an invite is accepted, as it was when the invite was made. Changing
+     it later sends nothing to existing contacts. Write it for
      *others*: role, scope, and when a peer or coordinator would deploy or ask this agent.
    - **persona** — a **local operating contract** describing how the agent should behave
      when it adopts this identity (mandate, boundaries, what NOT to do, tone). It is
@@ -163,8 +167,8 @@ the bio, so a persona prompt is only needed if they want to role-play it).
 
 ### Other identity tools
 
-- **List:** "what identities are there" → `list_identities()` (each identity's address
-  `name@<principal CID>`, actor type and principal, and which one this session is bound to).
+- **List:** "what identities are there" → `list_identities()` (each identity's name,
+  address `<agent ID>@<principal CID>`, actor type and principal, and which one this session is bound to).
 - **Who am I:** `current_identity()` (returns name, address, type, principal, bio and persona — used by the persona check above and the only way to read back a persona).
 - **Set/change a bio:** `set_bio({ bio })` on the bound identity.
 - **Set/change a persona:** `set_persona({ persona })` on the bound identity (local only;
@@ -237,24 +241,26 @@ All of these act as your currently-bound identity.
 ### Add a contact from an invite
 When the user pastes an invite blob:
 1. With a name → `add_contact({ invite: "<blob>", name: "My friend" })`.
-2. With no name → `add_contact({ invite: "<blob>" })` (the inviter's own display name is
+2. With no name → `add_contact({ invite: "<blob>" })` (the inviter's own agent name is
    used; afterward, offer to keep or rename it).
-`add_contact` is the **first leg of an asynchronous redeem**: it boxes your identity to the
-inviter and leaves the contact **pending** — it is **not in your contact list yet**. The
-inviter must receive it, **verify your identity**, and reply before the contact finalizes;
-that reply lands automatically over the broker and you do nothing further. So after a
-successful `add_contact`, tell the user the redemption is **done on their side** and the rest
-is a wait on the sender — e.g. *"Invite accepted — the contact will appear in your contact
-list once the sender verifies your identity. Nothing more to do on your end."* Do **not**
-report the contact as already added.
+3. If the result says the agent is already a contact, the contact and your name for it were
+   kept. If it now introduces itself differently, offer `rename_contact`, but only when the result says the invite was confirmed; do not rename on your own.
+`add_contact` boxes your identity to the inviter, who must **verify your identity** and reply
+before the contact exists. The tool waits a few seconds for that reply:
+- **Added** or **already a contact** → the inviter confirmed this invite; report it as done.
+- **Not confirmed yet** → it is **not in the contact list yet**, and the names in the invite are
+  only what the invite claims. Tell the user their side is done and the rest is a wait on the
+  sender, who may be offline — e.g. *"Invite accepted — the contact will appear in your contact
+  list once the sender verifies your identity."* Do **not** report the contact as already added.
 
 ### Send a message
-"send **hi** to **Bob**" → `send_message({ contact: "Bob", text: "hi" })`. `contact` is a
-contact display name, an address `name@<principal CID>`, or the name of another identity in
-the same principal (delivered locally, no invite needed). An identity in another principal
-must be a contact first; otherwise the send fails with `NOT_A_CONTACT`. If a name matches
-both a local identity and a contact at different addresses, the send fails with
-`AMBIGUOUS_DESTINATION` — retry with the full address.
+"send **hi** to **Bob**" → `send_message({ contact: "Bob", text: "hi" })`. `contact` is a contact name, or the
+name of another identity in the same principal (delivered locally, no invite needed). To send to
+an address, use `address` instead of `contact`: `send_message({ address: "<agent ID>@<principal
+CID>", text })`. Give exactly one of the two; the same holds for every tool that takes a contact. An identity in another principal
+must be a contact first; otherwise the send fails with `NOT_A_CONTACT`. Contacts may share a name. If a name
+matches several, the send fails with `AMBIGUOUS_DESTINATION` and lists their addresses — ask the
+user which one is meant unless it is clear, then retry with `address`.
 
 ### Reply to a specific message
 Every message carries a stable cross-side `wire_id`, shown by `get_messages` and
@@ -270,7 +276,7 @@ recipient sees `↳re <wire_id>·s<n>`. It's a lightweight reference, not a thre
   persistent history remains available after the read commit.
 - "show/search message history" → `list_history({ peer_cid, direction, before_seq, limit })`.
   Results are newest first; pass `next_cursor` back as `before_seq`. Filter by authenticated
-  `peer_cid`, not a display name. Use `get_history_item({ wire_id })` for one exact message.
+  `peer_cid`, and by `peer_agent_id` for one agent of that principal, not by a name. Use `get_history_item({ wire_id })` for one exact message.
   These calls are read-only and include bodies plus local read and remote delivery state.
 - History storage and protocol receipts are not transactional. There is no packet fallback,
   outbox, hidden retry queue, automatic receipt retry, or defer path.
@@ -395,9 +401,10 @@ tools, a separate store. To caption a file, also `send_message`.
   filename, MIME, byte count and date — never the bytes. Unknown senders are rejected.
 
 ### Contacts
-- "who are my contacts" → `list_contacts()` (display name, address `name@<principal CID>`
-  and actor type of each contact).
-- "forget Bob" → `remove_contact({ contact })` — a contacts-layer forget (not a key wipe)
+- "who are my contacts" → `list_contacts()` (name, principal name, address
+  `<agent ID>@<principal CID>`, actor type and bio of each contact; names and bio are what the
+  contact says about itself).
+- "forget Bob" → `remove_contact({ contact })` (or `{ address }`) — a contacts-layer forget (not a key wipe)
   that also sends Bob one **best-effort** authenticated "remove me from your contacts"
   notice, so an up-to-date peer drops you too. Fire-and-forget: no retry, no ack — an
   offline peer or dropped packet leaves the removal **local-only**, and the tool says

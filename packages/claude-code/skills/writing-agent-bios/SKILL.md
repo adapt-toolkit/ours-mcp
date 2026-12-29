@@ -7,7 +7,7 @@ description: Use when writing or revising an ours identity's bio or persona — 
 
 An ours identity carries two free-text fields with **two different readers**. Write each for its reader:
 
-- **bio** = your **public card**. It travels in the invites you generate and is visible to your contacts (and to a fleet coordinator deciding who to deploy). Others read it. Set with `set_bio`.
+- **bio** = your **public card**. Each contact receives it when an invite is accepted, so it is visible to your contacts (and to a fleet coordinator deciding who to deploy). Others read it. Set with `set_bio`.
 - **persona** = your **local operating contract** — how you behave when you adopt this identity. It never leaves the host via invites (only the control-plane cluster can carry it). You read it. Set with `set_persona`.
 
 A great bio reads badly as a self-instruction, and a great persona reads badly as a third-party introduction. Don't make one text do both — fill each field with its own recipe below.

@@ -21,14 +21,21 @@
 import type { ToolRegistry } from '../registry.js';
 import { z } from 'zod';
 
-import { buildContactLines, contactAddress } from '../../contacts.js';
+import { agentLabel } from '@ours.network/sdk/agents';
+
+import { buildContactLines } from '../../contacts.js';
+import { contactSelector, selected } from '../contact-selector.js';
 import { runTool, textResult, type OursClientProvider } from '../tool.js';
+
+// How long add_contact waits for the inviter to confirm the invite before it says so.
+const CONFIRMATION_WAIT_MS = 8000;
 
 export function registerContactsTools(server: ToolRegistry, clientFor: OursClientProvider): void {
   server.tool('contact')(
     'generate_invite',
     'Generate an invite to share out-of-band with another agent. The invite ' +
-      'carries your identity and display name. If you pass a name, whoever redeems ' +
+      'carries your agent ID, agent name and principal name as they are now; a later rename does not ' +
+      'change it. When it is accepted, the peer also gets your bio. If you pass a name, whoever redeems ' +
       'the invite is registered under it; without a name, the redeemer is registered ' +
       'under the name they announce when accepting. mode selects the invite kind: ' +
       '"one_time" (the default when omitted — consumed by the first redemption) or ' +
@@ -111,8 +118,9 @@ export function registerContactsTools(server: ToolRegistry, clientFor: OursClien
   server.tool('contact')(
     'add_contact',
     "Add a contact from an invite blob produced by another agent's generate_invite. " +
-      "If no name is given, the inviter's embedded display name is used. Also replies " +
-      'to the inviter so they register you back. Requires a bound identity.',
+      "If no name is given, the inviter's own agent name is used. Also replies " +
+      'to the inviter so they register you back; they receive your names and bio. An invite from an ' +
+      'agent that is already a contact keeps that contact and the name you use for it. Requires a bound identity.',
     {
       invite: z.string().min(1).describe('The base64 invite blob to redeem.'),
       name: z.string().min(1).optional().describe("Optional custom name for the inviter; defaults to their own name."),
@@ -120,15 +128,26 @@ export function registerContactsTools(server: ToolRegistry, clientFor: OursClien
     async ({ invite, name }, extra) =>
       runTool(
         clientFor(extra),
-        (c) => c.addContact({ invite, name }),
-        (r) => textResult(`Added contact "${r.display}" (${r.address}).`),
+        (c) => c.addContact({ invite, name, wait_ms: CONFIRMATION_WAIT_MS }),
+        (r) => ({
+          ...textResult(!r.confirmed
+            ? `Invite accepted, not confirmed yet (${r.address}). The contact ${r.existing ? 'you already have was not changed' : 'appears in list_contacts when the inviter replies'}. ` +
+              'Until then the names in the invite are unverified; if nothing arrives, the invite was altered, revoked or already used, or the inviter is offline.'
+            : r.existing
+              ? `Already a contact: "${r.contactName}" (${r.address}). Its name was kept` +
+                `${r.agentName === r.contactName ? '.' : `; the agent now introduces itself as "${r.agentName}". Use rename_contact to take that name.`}`
+              : `Added contact "${r.contactName}" — ${agentLabel({ name: r.agentName, principalName: r.principalName })} (${r.address}).`,
+          ),
+          structuredContent: { contactName: r.contactName, agentName: r.agentName, address: r.address, existing: r.existing, confirmed: r.confirmed },
+        }),
       ),
   );
 
   server.tool('contact')(
     'list_contacts',
-    'List the contacts the bound identity knows about: display name, address ' +
-      '(remote identity name@principal CID) and actor type. Contacts are remote ' +
+    'List the contacts the bound identity knows about: name, principal name, address ' +
+      '(agent ID@principal CID), actor type and bio. Names and bio are what the peer said ' +
+      'about itself, not verified facts; two contacts may share a name. Contacts are remote ' +
       'relationships, not the directory of local peers. Use list_identities to ' +
       'discover identities on this daemon; peers in the same principal can ' +
       'message each other directly by name without contacts or invites.',
@@ -142,10 +161,13 @@ export function registerContactsTools(server: ToolRegistry, clientFor: OursClien
             const payload = {
               contacts: contacts.map((c) => ({
                 name: c.name,
+                introduced_as: c.introducedAs,
+                principal_name: c.principalName,
                 address: c.address,
+                agent_id: c.agentId,
                 principal_cid: c.principalCid,
-                identity: c.remote,
                 type: c.type,
+                bio: c.bio,
               })),
             };
             return {
@@ -171,11 +193,11 @@ export function registerContactsTools(server: ToolRegistry, clientFor: OursClien
       'queued once without waiting for confirmation. Removing the last contact from a peer ' +
       'principal closes its encrypted session. Identities in the same principal stay ' +
       'reachable by name without a contact. Requires a bound identity.',
-    { contact: z.string().min(1).describe('Contact name or address (name@principal CID) to remove.') },
-    async ({ contact }, extra) =>
+    contactSelector,
+    async (target, extra) =>
       runTool(
         clientFor(extra),
-        (c) => c.removeContact({ contact }),
+        (c) => c.removeContact(selected('remove_contact', target)),
         (r) => {
           // `notified` is TRI-STATE and the third state is load-bearing: undefined
           // means the packet said nothing (a pre-0.13 or degraded peer — nothing was
@@ -188,28 +210,26 @@ export function registerContactsTools(server: ToolRegistry, clientFor: OursClien
             : r.notified
               ? ' A best-effort removal notice was sent to the peer (delivery and remote removal are not guaranteed).'
               : ' No removal notice was sent (the peer does not support it or is unreachable) — the removal is local-only.';
-          return textResult(`Removed contact "${r.name}" (${contactAddress(r)}).${remote}`);
+          return textResult(`Removed contact "${r.name}" (${r.address}).${remote}`);
         },
       ),
   );
 
   server.tool('contact')(
     'rename_contact',
-    'Rename a contact (addressed by current name or address) — rewrites the ' +
-      'display name only; the address, keys and the established encrypted ' +
-      'channel are untouched. Rejects a name another contact already holds. When ' +
-      'two contacts share a name (e.g. after a collision took an ordinal suffix), ' +
-      'address the one to rename by its address (name@principal CID). Requires a bound identity.',
+    'Rename a contact (selected by current name or address) — changes only what YOU call it; ' +
+      'the peer is not told, and the address, keys and the encrypted channel are untouched. ' +
+      'Contacts may share a name; select such a contact by its address. Requires a bound identity.',
     {
-      contact: z.string().min(1).describe('Contact name or address (name@principal CID) to rename.'),
-      name: z.string().min(1).describe('The new display name.'),
+      ...contactSelector,
+      name: z.string().min(1).describe('The new contact name.'),
     },
-    async ({ contact, name }, extra) =>
+    async ({ name, ...target }, extra) =>
       runTool(
         clientFor(extra),
-        (c) => c.renameContact({ contact, name }),
-        // `from` is the PREVIOUS display name; the new one is the caller's argument.
-        (r) => textResult(`Renamed contact "${r.from}" to "${name}" (${contactAddress(r)}).`),
+        (c) => c.renameContact({ ...selected('rename_contact', target), name }),
+        // `from` is the PREVIOUS name; the new one is the caller's argument.
+        (r) => textResult(`Renamed contact "${r.from}" to "${name}" (${r.address}).`),
       ),
   );
 }

@@ -1,6 +1,7 @@
 // Identity tools against the principal-identity SDK contract: every identity the
 // connector creates has type "agent"; `principal` is optional and only forwarded
-// when given; identities render as name@<principal CID> plus type and principal.
+// when given; identities render with their address, type and principal.
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -9,6 +10,7 @@ import { createOursMcpServer } from '@ours.network/mcp/server';
 
 const P = 'A'.repeat(64);
 const Q = 'B'.repeat(64);
+const idOf = (name) => createHash('sha256').update(name).digest('hex').slice(0, 32);
 
 function store(initial = []) {
   const names = new Set(initial);
@@ -23,14 +25,14 @@ function store(initial = []) {
 
 async function connect(sdk, identities = store()) {
   // runTool learns the bound name once through currentIdentity after a success.
-  const server = createOursMcpServer({ currentIdentity: async () => ({ name: 'x' }), ...sdk }, 'test', identities);
+  const server = createOursMcpServer({ currentIdentity: async () => ({ id: idOf('x'), name: 'x' }), ...sdk }, 'test', identities);
   const client = new Client({ name: 'identity-test', version: '1' });
   const [a, b] = InMemoryTransport.createLinkedPair();
   await server.connect(b); await client.connect(a);
   return { client, identities, close: async () => { await client.close(); await server.close(); } };
 }
 
-const info = (name, principal = 'default', principalCid = P) => ({ name, type: 'agent', principal, principalCid });
+const info = (name, principal = 'default', principalCid = P) => ({ id: idOf(name), name, type: 'agent', principal, principalName: 'u@h', principalCid, address: `${idOf(name)}@${principalCid}` });
 
 test('create_identity passes type agent and no principal by default', async () => {
   const calls = [];
@@ -39,8 +41,8 @@ test('create_identity passes type agent and no principal by default', async () =
     const r = await c.client.callTool({ name: 'create_identity', arguments: { name: 'alice' } });
     assert.equal(r.isError, false);
     assert.deepEqual(calls, [{ name: 'alice', type: 'agent', bio: '' }]);
-    assert.match(r.content[0].text, new RegExp(`^Created identity "alice" \\(alice@${P}, type agent\\) in principal "default" and bound it`));
-    assert.ok(c.identities.names.has('alice'));
+    assert.match(r.content[0].text, new RegExp(`^Created identity "alice" \\(${idOf('alice')}@${P}, type agent\\) in principal "default" and bound it`));
+    assert.ok(c.identities.names.has(idOf('alice')));
   } finally { await c.close(); }
 });
 
@@ -51,7 +53,7 @@ test('create_identity forwards an explicit principal', async () => {
     const r = await c.client.callTool({ name: 'create_identity', arguments: { name: 'bob', principal: 'secure' } });
     assert.equal(r.isError, false);
     assert.deepEqual(calls, [{ name: 'bob', type: 'agent', bio: '', principal: 'secure' }]);
-    assert.match(r.content[0].text, new RegExp(`bob@${Q}, type agent\\) in principal "secure"`));
+    assert.match(r.content[0].text, new RegExp(`${idOf('bob')}@${Q}, type agent\\) in principal "secure"`));
   } finally { await c.close(); }
 });
 
@@ -66,7 +68,7 @@ test('create_temporary_identity passes type agent and the optional principal', a
       { name: 't1', type: 'agent', bio: '' },
       { name: undefined, type: 'agent', bio: '', principal: 'secure' },
     ]);
-    assert.match(r.content[0].text, new RegExp(`^Created TEMPORARY identity "tmp-1" \\(tmp-1@${P}, type agent\\) in principal "secure"`));
+    assert.match(r.content[0].text, new RegExp(`^Created TEMPORARY identity "tmp-1" \\(${idOf('tmp-1')}@${P}, type agent\\) in principal "secure"`));
   } finally { await c.close(); }
 });
 
@@ -87,27 +89,27 @@ test('identity tool schemas: no local-book arguments, optional principal', async
 test('list_identities discovers daemon identities outside this client bookkeeping list', async () => {
   const c = await connect({
     listIdentities: async () => [
-      { name: 'alice', displayName: 'alice', type: 'agent', principal: 'default', principalCid: P, exposed: false, temporary: false, session: 'mine' },
-      { name: 'svc', displayName: 'svc', type: 'application', principal: 'secure', principalCid: Q, exposed: true, temporary: false, session: null },
-      { name: 'hidden', displayName: 'hidden', type: 'agent', principal: 'default', principalCid: P, exposed: false, temporary: false, session: null },
+      { ...info('alice'), exposed: false, temporary: false, session: 'mine' },
+      { ...info('svc', 'secure', Q), type: 'application', exposed: true, temporary: false, session: null },
+      { ...info('hidden'), exposed: false, temporary: false, session: null },
     ],
-  }, store(['alice', 'svc']));
+  }, store([idOf('alice'), idOf('svc')]));
   try {
     const r = await c.client.callTool({ name: 'list_identities', arguments: {} });
     assert.equal(r.content[0].text,
-      `Identities (3):\n• alice — alice@${P} (agent, principal "default")  ← this session\n` +
-      `• svc — svc@${Q} (application, principal "secure")\n` +
-      `• hidden — hidden@${P} (agent, principal "default")`);
+      `Identities (3):\n• alice — ${idOf('alice')}@${P} (agent, principal "default", u@h)  ← this session\n` +
+      `• svc — ${idOf('svc')}@${Q} (application, principal "secure", u@h)\n` +
+      `• hidden — ${idOf('hidden')}@${P} (agent, principal "default", u@h)`);
   } finally { await c.close(); }
 });
 
 test('current_identity reports address, type and principal', async () => {
   const c = await connect({
-    currentIdentity: async () => ({ name: 'alice', type: 'agent', principal: 'default', principalCid: P, temporary: false, bio: '', persona: '' }),
+    currentIdentity: async () => ({ ...info('alice'), temporary: false, bio: '', persona: '' }),
   });
   try {
     const r = await c.client.callTool({ name: 'current_identity', arguments: {} });
     assert.equal(r.isError, false);
-    assert.equal(r.content[0].text, `Bound to "alice" (alice@${P}, type agent, principal "default").`);
+    assert.equal(r.content[0].text, `Bound to "alice" (${idOf('alice')}@${P}, type agent, principal "default", u@h).`);
   } finally { await c.close(); }
 });

@@ -26,15 +26,12 @@ import {
 import type { OursClient } from '@ours.network/sdk';
 
 import type { ApplicationIdentityStore } from '../../application-identities.js';
-import { runTool, textResult, type OursClientProvider } from '../tool.js';
+import { forgetBinding, getBoundIdentity, runBindingTool, runTool, textResult, type OursClientProvider } from '../tool.js';
 
 type IdentityRow = Awaited<ReturnType<OursClient['listIdentities']>>[number];
 
 // Every identity this MCP connector creates is an agent (v3 §6, §12.3).
 const AGENT_TYPE = 'agent';
-
-// An identity's address: its name at the CID of the principal that holds it.
-const addressOf = (name: string, principalCid: string): string => `${name}@${principalCid}`;
 
 // The consent sentence create_identity and choose_identity
 // both append after binding. One helper avoids identical copies without
@@ -60,37 +57,11 @@ const removeNotice = (r: { attempted: number; notified: number; failed: number }
     ? ''
     : ` Remove-me notices: ${r.notified}/${r.attempted} queued, ${r.failed} not sent (best effort).`;
 
-// Keep daemon mutations and the application visibility list in lockstep on all
-// synchronous success/failure paths. Adoption is written first so a config
-// failure cannot mutate the daemon; daemon failures roll that provisional write
-// back. Removal is the mirror image.
-async function adoptBeforeMutation<T>(
-  identities: ApplicationIdentityStore,
-  name: string,
-  mutate: () => Promise<T>,
-): Promise<T> {
-  const wasVisible = await identities.has(name);
-  if (!wasVisible) await identities.add(name);
-  try {
-    return await mutate();
-  } catch (error) {
-    if (!wasVisible) await identities.remove(name);
-    throw error;
-  }
-}
-
-async function dropBeforeMutation<T>(
-  identities: ApplicationIdentityStore,
-  name: string,
-  mutate: () => Promise<T>,
-): Promise<T> {
-  const wasVisible = await identities.has(name);
-  if (wasVisible) await identities.remove(name);
-  try {
-    return await mutate();
-  } catch (error) {
-    if (wasVisible) await identities.add(name);
-    throw error;
+// The visibility list is bookkeeping for the arrival watch and the hooks. It
+// follows the daemon and never fails or undoes a daemon operation.
+async function bookkeeping(update: () => Promise<void>): Promise<void> {
+  try { await update(); } catch (error) {
+    process.stderr.write(`ours: could not update this application's identity list: ${String(error)}\n`);
   }
 }
 
@@ -125,26 +96,28 @@ export function registerIdentityTools(
 ): void {
   server.tool('binding')(
     'create_identity',
-    'Create a new named identity of type "agent" and bind it to this session. The name is ' +
-      'what peers see for you in invites. Persisted permanently; reject if the name already ' +
-      'exists on this host. The identity lives in the default principal unless `principal` ' +
+    'Create a new named identity of type "agent" and bind it to this session. It gets a permanent ' +
+      'random agent ID; its address is <agent ID>@<principal CID>. The name is a label that peers ' +
+      'see for you in invites. Persisted permanently; reject if an identity on this host already ' +
+      'has the name. The identity lives in the default principal unless `principal` ' +
       'names another principal of this host. Identities in the same principal message each ' +
       'other by name without an invite.',
     {
       name: z.string().min(1).describe('Name of the new identity, e.g. "alice".'),
-      bio: z.string().default('').describe('Optional free-text bio for the identity profile.'),
+      bio: z.string().default('').describe('Optional free-text bio: what this agent is for. Contacts can read it.'),
       principal: z.string().min(1).optional().describe('Optional principal to create the identity in. Omitted: the default principal.'),
     },
     async ({ name, bio, principal }, extra) =>
-      runTool(
+      runBindingTool(
         clientFor(extra),
-        (c) => adoptBeforeMutation(
-          applicationIdentities,
-          name,
-          () => c.createIdentity({ name, type: AGENT_TYPE, bio, ...(principal ? { principal } : {}) }),
-        ),
+        async (c) => {
+          const r = await c.createIdentity({ name, type: AGENT_TYPE, bio, ...(principal ? { principal } : {}) });
+          await bookkeeping(() => applicationIdentities.add(r.info.id));
+          return r;
+        },
+        (r) => r.info.id,
         async (r) => textResult(
-          `Created identity "${r.info.name}" (${addressOf(r.info.name, r.info.principalCid)}, type ${r.info.type}) ` +
+          `Created identity "${r.info.name}" (${r.info.address}, type ${r.info.type}) ` +
             `in principal "${r.info.principal}" and bound it to this session.${monitorHintFor(r.info.name)}`,
         ),
       ),
@@ -163,43 +136,25 @@ export function registerIdentityTools(
       'in the default principal unless `principal` names another principal of this host. ' +
       'Omit name for a collision-resistant random one.',
     {
-      name: z.string().min(1).optional().describe('Optional public display name. Omitted: a random public-safe name like "tmp-1a2b3c4d5e" is generated.'),
-      bio: z.string().default('').describe('Optional free-text bio for the identity profile.'),
+      name: z.string().min(1).optional().describe('Optional agent name. Omitted: a random public-safe name like "tmp-1a2b3c4d5e" is generated.'),
+      bio: z.string().default('').describe('Optional free-text bio: what this agent is for. Contacts can read it.'),
       principal: z.string().min(1).optional().describe('Optional principal to create the identity in. Omitted: the default principal.'),
     },
     async ({ name, bio, principal }, extra) =>
-      runTool(
+      runBindingTool(
         clientFor(extra),
         async (c) => {
           const args = { name, type: AGENT_TYPE, bio, ...(principal ? { principal } : {}) };
-          if (name) {
-            return adoptBeforeMutation(
-              applicationIdentities,
-              name,
-              () => c.createTemporaryIdentity(args),
-            );
-          }
           const result = await c.createTemporaryIdentity(args);
-          try {
-            await applicationIdentities.add(result.info.name);
-          } catch (configError) {
-            try {
-              await c.closeTemporaryIdentityOp({ name: result.info.name });
-            } catch (cleanupError) {
-              throw new AggregateError(
-                [configError, cleanupError],
-                `Failed to adopt generated temporary identity ${JSON.stringify(result.info.name)} and failed to close it.`,
-              );
-            }
-            throw configError;
-          }
+          await bookkeeping(() => applicationIdentities.add(result.info.id));
           return result;
         },
+        (r) => r.info.id,
         async (r) => {
           // r.info.name, not the `name` argument: when it was omitted the SDK minted
           // the random `tmp-…` one and that is what must be reported back.
           return textResult(
-            `Created TEMPORARY identity "${r.info.name}" (${addressOf(r.info.name, r.info.principalCid)}, type ${r.info.type}) ` +
+            `Created TEMPORARY identity "${r.info.name}" (${r.info.address}, type ${r.info.type}) ` +
               `in principal "${r.info.principal}" and bound it to this session ` +
               `(owner: this session's lease).\n\n` +
               'Lifetime: session-scoped and local. Close it explicitly with close_temporary_identity ' +
@@ -229,11 +184,10 @@ export function registerIdentityTools(
         clientFor(extra),
         async (c) => {
           const target = name ?? (await c.currentIdentity()).name;
-          return dropBeforeMutation(
-            applicationIdentities,
-            target,
-            () => c.closeTemporaryIdentityOp({ name: target }),
-          );
+          const r = await c.closeTemporaryIdentityOp({ name: target });
+          if (r.id) await bookkeeping(() => applicationIdentities.remove(r.id!));
+          if (r.id && r.id === getBoundIdentity(c)) forgetBinding(c);
+          return r;
         },
         (r) => (
           // `result: null` is the idempotent no-op — a name that no longer exists.
@@ -290,17 +244,18 @@ export function registerIdentityTools(
       force: z.boolean().default(false).describe('Evict another session that holds this identity.'),
     },
     async ({ name, force }, extra) =>
-      runTool(
+      runBindingTool(
         clientFor(extra),
-        (c) => adoptBeforeMutation(
-          applicationIdentities,
-          name,
-          () => c.chooseIdentity({ name, force }),
-        ),
+        async (c) => {
+          const r = await c.chooseIdentity({ name, force });
+          await bookkeeping(() => applicationIdentities.add(r.id));
+          return r;
+        },
+        (r) => r.id,
         async (r) => {
-          let msg = `Bound to identity "${r.name}" (${addressOf(r.name, r.principalCid)}).`;
+          let msg = `Bound to identity "${r.name}" (${r.address}).`;
           if (r.switchedFrom) {
-            msg += `\n\nSwitched away from "${r.switchedFrom}" — disable any live monitor previously armed for it.`;
+            msg += `\n\nSwitched away from "${r.switchedFrom.name}" — disable any live monitor previously armed for it.`;
           }
           msg += monitorHintFor(r.name);
           return textResult(msg);
@@ -311,7 +266,7 @@ export function registerIdentityTools(
   server.tool('inventory')(
     'list_identities',
     'List all identities on the selected daemon — name, address ' +
-      '(name@principal CID), actor type and principal — marking which one ' +
+      '(agent ID@principal CID), actor type, principal and its permanent name — marking which one ' +
       'is bound to this session and which are in use elsewhere. This includes ' +
       'Fleet-managed agents, terminal agents and applications, regardless of ' +
       'which client created them. Identities in the same principal can message ' +
@@ -330,7 +285,7 @@ export function registerIdentityTools(
             return textResult('No identities yet. Create one with create_identity.');
           }
           const lines = rows.map((row) =>
-            `• ${row.name} — ${addressOf(row.name, row.principalCid)} (${row.type}, principal "${row.principal}")` +
+            `• ${row.name} — ${row.address} (${row.type}, principal "${row.principal}", ${row.principalName})` +
               `${tempTag(row)}${sessionTag(row)}`,
           );
           return textResult(`Identities (${rows.length}):\n${lines.join('\n')}`);
@@ -341,7 +296,7 @@ export function registerIdentityTools(
   server.tool('bound')(
     'current_identity',
     'Report the identity currently bound to this session (if any): its address ' +
-      '(name@principal CID), actor type and principal.',
+      '(agent ID@principal CID), actor type, principal and the principal\'s permanent name.',
     {},
     // ⚠ THE ONE HANDLER IN THIS SLICE THAT DOES NOT GO THROUGH runTool, and it is
     // deliberate. The not-bound case is a NON-error text result, unlike
@@ -356,7 +311,7 @@ export function registerIdentityTools(
       const client = await clientFor(extra);
       try {
         const r = await client.currentIdentity();
-        const place = `, type ${r.type}, principal "${r.principal}"`;
+        const place = `, type ${r.type}, principal "${r.principal}", ${r.principalName}`;
         const temp = r.temporary
           ? options.managedLifetime
             ? '\nTEMPORARY identity owned by the Fleet supervisor for this logical agent instance. Bridge or harness disconnect retains it; terminal supervisor release deletes local state with best-effort peer notices.'
@@ -366,7 +321,11 @@ export function registerIdentityTools(
           : '';
         const bio = r.bio ? `\nBio: ${r.bio}` : '';
         const persona = r.persona ? `\nPersona: ${r.persona}` : '';
-        return textResult(`Bound to "${r.name}" (${addressOf(r.name, r.principalCid)}${place}).${temp}${bio}${persona}`);
+        return {
+          ...textResult(`Bound to "${r.name}" (${r.address}${place}).${temp}${bio}${persona}`),
+          // For programs: the text is for reading, and names in it can look like anything.
+          structuredContent: { name: r.name, address: r.address, type: r.type, principalName: r.principalName },
+        };
       } catch (err) {
         // NOT a missing `true` and NOT a forgotten runTool: it renders
         // the not-bound case with isError FALSE, and this handler preserves that.
@@ -384,18 +343,15 @@ export function registerIdentityTools(
     async ({ name }, extra) => {
       const client = await clientFor(extra);
       try {
-        const r = await dropBeforeMutation(
-          applicationIdentities,
-          name,
-          () => client.removeIdentity({ name }),
-        );
+        const r = await client.removeIdentity({ name });
+        await bookkeeping(() => applicationIdentities.remove(r.id));
+        if (r.id === getBoundIdentity(client)) forgetBinding(client);
         return r.kind === 'temporary' && r.close
           ? textResult(`Removed temporary identity "${r.name}" and its state.${removeNotice(r.close)}`)
           : textResult(`Removed identity "${r.name}" and its state.`);
       } catch (error) {
         if (error instanceof OursError && error.code === 'NO_SUCH_IDENTITY') {
-          await applicationIdentities.remove(name);
-          return textResult(`Identity "${name}" was already absent; removed it from this ours-mcp application's identity list.`);
+          return textResult(`Identity "${name}" was already absent — nothing to remove.`);
         }
         if (error instanceof OursError) return textResult(error.message, true);
         throw error;

@@ -104,8 +104,14 @@ function ownerFor(hostState, expectedInstanceId, ownerInstanceId) {
 
 const root = mkdtempSync(join(tmpdir(), 'ours-native-profile-'));
 const daemonState = join(root, 'daemon');
-// Per-identity state directory of the principal-identity daemon layout (STATE_DIR/identities/<sha256(name)>).
-const identityState = (name) => join(daemonState, 'identities', createHash('sha256').update(name).digest('hex'));
+// Per-identity state directory: STATE_DIR/identities/<agent ID>. The agent ID of a name is
+// remembered from the daemon's table, so a deleted identity's directory can still be checked.
+const agentIds = new Map();
+const identityState = (name) => {
+  for (const row of JSON.parse(readFileSync(join(daemonState, 'identities.json'), 'utf8')).identities) agentIds.set(row.name, row.id);
+  assert.ok(agentIds.has(name), `the daemon has or had ${name}`);
+  return join(daemonState, 'identities', agentIds.get(name));
+};
 const hostState = join(root, 'host');
 const deliveryState = join(root, 'delivery');
 for (const directory of [daemonState, hostState, deliveryState]) mkdirSync(directory, { mode: 0o700 });
@@ -286,6 +292,7 @@ try {
     name: 'PendingTemporary', bio: '',
   }, pendingSession);
   assert.equal(pendingTemp.result?.isError, false, JSON.stringify(pendingTemp));
+  assert.ok(existsSync(identityState('PendingTemporary')));
   const pendingRecord = records(hostState, expectedInstanceId)
     .find((row) => row.value.state === 'active' && ![freshA.ownerInstanceId, ownerB].includes(row.value.ownerInstanceId));
   assert.ok(pendingRecord);
@@ -344,7 +351,7 @@ try {
       input: '', encoding: 'utf8', timeout: 10000,
     });
     assert.equal(result.status, 0, `${command}: ${result.stderr}`);
-    if (command === 'application-identities') assert(JSON.parse(result.stdout).includes('NativePermanent'));
+    if (command === 'application-identities') assert(JSON.parse(result.stdout).includes(agentIds.get('NativePermanent')));
     if (command === 'hook-state') assert(JSON.parse(result.stdout).identities.includes('NativePermanent'));
   }
   console.log('container entrypoint: CLI delegation, application visibility, hook state and watch EOF passed');

@@ -1,22 +1,33 @@
 // Pure contact-list rendering helpers (no daemon state) — kept standalone, like
 // files.ts / inbox.ts, so the unit test can import ../dist/contacts.js directly.
+import { agentLabel } from '@ours.network/sdk/agents';
 
 export interface ContactLineInput {
-  /** local display name of the contact */
+  /** what I call the contact */
   name: string;
-  /** CID of the principal that holds the remote identity */
-  principalCid: string;
-  /** the remote identity's own name inside that principal */
-  remote: string;
-  /** the remote identity's declared actor type (agent, human, application, ...) */
+  /** the name the agent introduced itself with */
+  introducedAs: string;
+  /** the permanent name of the principal that holds the agent */
+  principalName: string;
+  /** the agent's declared actor type (agent, human, application, ...) */
   type: string;
+  /** what the agent says about itself; may be empty */
+  bio: string;
+  /** `<agent ID>@<principal CID>`: the only thing that identifies the contact */
+  address: string;
 }
 
-/** A contact's address: `name@<principal CID>` (v3 §7.1). */
-export function contactAddress(c: Pick<ContactLineInput, 'principalCid' | 'remote'>): string {
-  return `${c.remote}@${c.principalCid}`;
+const BIO_PREVIEW = 200;
+
+function bioLine(bio: string): string {
+  const text = bio.replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  const chars = [...text];
+  return `\n    Bio: ${chars.length > BIO_PREVIEW ? `${chars.slice(0, BIO_PREVIEW).join('')}…` : text}`;
 }
 
 export function buildContactLines(items: readonly ContactLineInput[]): string[] {
-  return items.map((c) => `• ${c.name} — ${contactAddress(c)} (${c.type})`);
+  return items.map((c) =>
+    `• ${agentLabel(c)} — ${c.address} (${c.type})` +
+    `${c.introducedAs !== c.name ? `, introduced as "${c.introducedAs}"` : ''}${bioLine(c.bio)}`);
 }
