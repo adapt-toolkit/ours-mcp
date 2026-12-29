@@ -126,12 +126,15 @@ export function registerContactsTools(server: ToolRegistry, clientFor: OursClien
       runTool(
         clientFor(extra),
         (c) => c.addContact({ invite, name }),
-        (r) => textResult(
-          r.existing
-            ? `Already a contact: "${r.contactName}" (${r.address}). Its name was kept` +
-              `${r.agentName === r.contactName ? '.' : `; the agent now introduces itself as "${r.agentName}". Use rename_contact to take that name.`}`
-            : `Added contact "${r.contactName}" — ${agentLabel({ name: r.agentName, principalName: r.principalName })} (${r.address}).`,
-        ),
+        (r) => ({
+          ...textResult(
+            r.existing
+              ? `Already a contact: "${r.contactName}" (${r.address}). Its name was kept` +
+                `${r.agentName === r.contactName ? '.' : `; the agent now introduces itself as "${r.agentName}". Use rename_contact to take that name.`}`
+              : `Added contact "${r.contactName}" — ${agentLabel({ name: r.agentName, principalName: r.principalName })} (${r.address}).`,
+          ),
+          structuredContent: { contactName: r.contactName, agentName: r.agentName, address: r.address, existing: r.existing },
+        }),
       ),
   );
 
