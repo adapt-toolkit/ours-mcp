@@ -120,3 +120,29 @@ for (const name of ['list_contacts', 'list_history']) {
     assert.equal(result.structuredContent, undefined);
   });
 }
+
+test('add_contact reports the names of an invite only after the inviter confirmed it', async () => {
+  const added = { contactName: 'Helper', agentName: 'Trent', principalName: 'u@h', address: `${ONE}@${'A'.repeat(64)}` };
+  const outcomes = [
+    [{ existing: true, confirmed: false }, /not confirmed yet/, /Trent|Helper/],
+    [{ existing: false, confirmed: false }, /not confirmed yet/, /Trent|Helper/],
+    [{ existing: true, confirmed: true }, /Already a contact: "Helper".*introduces itself as "Trent"/, /not confirmed/],
+    [{ existing: false, confirmed: true }, /Added contact "Helper"/, /not confirmed/],
+  ];
+  for (const [state, says, never] of outcomes) {
+    const waits = [];
+    const server = createManagedOursMcpServer({ addContact: async (args) => { waits.push(args.wait_ms); return { ...added, ...state }; } }, 'test', {}, {
+      admit: async () => () => {}, fileContext: { read: async () => {}, write: async () => {}, canRead: async () => {} },
+    });
+    const client = new Client({ name: 'add-contact-test', version: '1' });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(b); await client.connect(a);
+    try {
+      const result = await client.callTool({ name: 'add_contact', arguments: { invite: 'x' } });
+      assert.match(result.content[0].text, says);
+      assert.doesNotMatch(result.content[0].text, never);
+      assert.equal(result.structuredContent.confirmed, state.confirmed);
+      assert.ok(waits[0] > 0 && waits[0] <= 30000);
+    } finally { await client.close(); await server.close(); }
+  }
+});

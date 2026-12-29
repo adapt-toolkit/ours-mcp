@@ -26,7 +26,7 @@ import {
 import type { OursClient } from '@ours.network/sdk';
 
 import type { ApplicationIdentityStore } from '../../application-identities.js';
-import { runTool, textResult, type OursClientProvider } from '../tool.js';
+import { forgetBinding, getBoundIdentity, runBindingTool, runTool, textResult, type OursClientProvider } from '../tool.js';
 
 type IdentityRow = Awaited<ReturnType<OursClient['listIdentities']>>[number];
 
@@ -108,13 +108,14 @@ export function registerIdentityTools(
       principal: z.string().min(1).optional().describe('Optional principal to create the identity in. Omitted: the default principal.'),
     },
     async ({ name, bio, principal }, extra) =>
-      runTool(
+      runBindingTool(
         clientFor(extra),
         async (c) => {
           const r = await c.createIdentity({ name, type: AGENT_TYPE, bio, ...(principal ? { principal } : {}) });
           await bookkeeping(() => applicationIdentities.add(r.info.id));
           return r;
         },
+        (r) => r.info.id,
         async (r) => textResult(
           `Created identity "${r.info.name}" (${r.info.address}, type ${r.info.type}) ` +
             `in principal "${r.info.principal}" and bound it to this session.${monitorHintFor(r.info.name)}`,
@@ -140,7 +141,7 @@ export function registerIdentityTools(
       principal: z.string().min(1).optional().describe('Optional principal to create the identity in. Omitted: the default principal.'),
     },
     async ({ name, bio, principal }, extra) =>
-      runTool(
+      runBindingTool(
         clientFor(extra),
         async (c) => {
           const args = { name, type: AGENT_TYPE, bio, ...(principal ? { principal } : {}) };
@@ -148,6 +149,7 @@ export function registerIdentityTools(
           await bookkeeping(() => applicationIdentities.add(result.info.id));
           return result;
         },
+        (r) => r.info.id,
         async (r) => {
           // r.info.name, not the `name` argument: when it was omitted the SDK minted
           // the random `tmp-…` one and that is what must be reported back.
@@ -184,6 +186,7 @@ export function registerIdentityTools(
           const target = name ?? (await c.currentIdentity()).name;
           const r = await c.closeTemporaryIdentityOp({ name: target });
           if (r.id) await bookkeeping(() => applicationIdentities.remove(r.id!));
+          if (r.id && r.id === getBoundIdentity(c)) forgetBinding(c);
           return r;
         },
         (r) => (
@@ -241,13 +244,14 @@ export function registerIdentityTools(
       force: z.boolean().default(false).describe('Evict another session that holds this identity.'),
     },
     async ({ name, force }, extra) =>
-      runTool(
+      runBindingTool(
         clientFor(extra),
         async (c) => {
           const r = await c.chooseIdentity({ name, force });
           await bookkeeping(() => applicationIdentities.add(r.id));
           return r;
         },
+        (r) => r.id,
         async (r) => {
           let msg = `Bound to identity "${r.name}" (${r.address}).`;
           if (r.switchedFrom) {
@@ -317,7 +321,11 @@ export function registerIdentityTools(
           : '';
         const bio = r.bio ? `\nBio: ${r.bio}` : '';
         const persona = r.persona ? `\nPersona: ${r.persona}` : '';
-        return textResult(`Bound to "${r.name}" (${r.address}${place}).${temp}${bio}${persona}`);
+        return {
+          ...textResult(`Bound to "${r.name}" (${r.address}${place}).${temp}${bio}${persona}`),
+          // For programs: the text is for reading, and names in it can look like anything.
+          structuredContent: { name: r.name, address: r.address, type: r.type, principalName: r.principalName },
+        };
       } catch (err) {
         // NOT a missing `true` and NOT a forgotten runTool: it renders
         // the not-bound case with isError FALSE, and this handler preserves that.
@@ -337,6 +345,7 @@ export function registerIdentityTools(
       try {
         const r = await client.removeIdentity({ name });
         await bookkeeping(() => applicationIdentities.remove(r.id));
+        if (r.id === getBoundIdentity(client)) forgetBinding(client);
         return r.kind === 'temporary' && r.close
           ? textResult(`Removed temporary identity "${r.name}" and its state.${removeNotice(r.close)}`)
           : textResult(`Removed identity "${r.name}" and its state.`);

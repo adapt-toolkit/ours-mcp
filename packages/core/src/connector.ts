@@ -9,7 +9,7 @@ import type { HostProfile } from './host-profile.js';
 import { keepNativeSessionIdentity, nativeClaudeSession, nativeClientFor, requireClaudeActivation, observeNativeOwnerEnd } from './native-session.js';
 import { createOursMcpServer } from './mcp/server.js';
 import { pushArrivalNotification } from './mcp/push.js';
-import { getBoundIdentity, rememberBinding } from './mcp/tool.js';
+import { getBoundIdentity, onBindingChange, rememberBinding } from './mcp/tool.js';
 import type { ToolRequestExtra } from './mcp/tool.js';
 
 export type ExternalConnectorSelection = Readonly<{
@@ -81,28 +81,35 @@ export class ArrivalWatcher {
       }
 
       const agentId = this.bound;
+      // A switch ends this watch at once: nothing that arrives for the previous
+      // agent may be announced to a session that no longer acts as it.
+      const switched = new AbortController();
+      const current = (): boolean => getBoundIdentity(this.client) === agentId;
+      const stopWatching = onBindingChange(this.client, () => { if (!current()) switched.abort(); });
       try {
+        if (!current()) { this.bound = null; continue; }
         for await (const event of this.client.watchNotifications(agentId, {
           kinds: ['inbound'],
-          signal: this.abort.signal,
+          signal: AbortSignal.any([this.abort.signal, switched.signal]),
         })) {
           if (this.stopped) return;
+          if (!current()) break;
           const value = event as unknown as { event?: string; from?: string; filename?: string };
           const summary = value.event === 'file_received'
             ? `new file ${value.filename ?? '?'} from ${value.from ?? '?'}`
             : `new message from ${value.from ?? '?'}`;
           pushArrivalNotification(this.server, summary, (what, error) =>
             log(`[${agentId}] ${what} failed: ${String(error)}`));
-          if (getBoundIdentity(this.client) !== agentId) {
-            this.bound = null;
-            break;
-          }
         }
+        if (!current()) this.bound = null;
       } catch (error) {
         if (this.stopped) return;
+        if (!current()) { this.bound = null; continue; }
         log(`[${agentId}] arrival watch stopped (${String(error)}) — tool calls still work; retrying`);
         this.bound = null;
         await new Promise((resolve) => setTimeout(resolve, 1000));
+      } finally {
+        stopWatching();
       }
     }
   }

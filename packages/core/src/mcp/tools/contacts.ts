@@ -27,6 +27,9 @@ import { buildContactLines } from '../../contacts.js';
 import { contactSelector, selected } from '../contact-selector.js';
 import { runTool, textResult, type OursClientProvider } from '../tool.js';
 
+// How long add_contact waits for the inviter to confirm the invite before it says so.
+const CONFIRMATION_WAIT_MS = 8000;
+
 export function registerContactsTools(server: ToolRegistry, clientFor: OursClientProvider): void {
   server.tool('contact')(
     'generate_invite',
@@ -125,15 +128,17 @@ export function registerContactsTools(server: ToolRegistry, clientFor: OursClien
     async ({ invite, name }, extra) =>
       runTool(
         clientFor(extra),
-        (c) => c.addContact({ invite, name }),
+        (c) => c.addContact({ invite, name, wait_ms: CONFIRMATION_WAIT_MS }),
         (r) => ({
-          ...textResult(
-            r.existing
+          ...textResult(!r.confirmed
+            ? `Invite accepted, not confirmed yet (${r.address}). The contact ${r.existing ? 'you already have was not changed' : 'appears in list_contacts when the inviter replies'}. ` +
+              'Until then the names in the invite are unverified; if nothing arrives, the invite was altered, revoked or already used, or the inviter is offline.'
+            : r.existing
               ? `Already a contact: "${r.contactName}" (${r.address}). Its name was kept` +
                 `${r.agentName === r.contactName ? '.' : `; the agent now introduces itself as "${r.agentName}". Use rename_contact to take that name.`}`
               : `Added contact "${r.contactName}" — ${agentLabel({ name: r.agentName, principalName: r.principalName })} (${r.address}).`,
           ),
-          structuredContent: { contactName: r.contactName, agentName: r.agentName, address: r.address, existing: r.existing },
+          structuredContent: { contactName: r.contactName, agentName: r.agentName, address: r.address, existing: r.existing, confirmed: r.confirmed },
         }),
       ),
   );

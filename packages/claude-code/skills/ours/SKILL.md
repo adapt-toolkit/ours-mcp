@@ -239,15 +239,14 @@ When the user pastes an invite blob:
 2. With no name → `add_contact({ invite: "<blob>" })` (the inviter's own agent name is
    used; afterward, offer to keep or rename it).
 3. If the result says the agent is already a contact, the contact and your name for it were
-   kept. If it now introduces itself differently, offer `rename_contact`; do not rename on your own.
-`add_contact` is the **first leg of an asynchronous redeem**: it boxes your identity to the
-inviter and leaves the contact **pending** — it is **not in your contact list yet**. The
-inviter must receive it, **verify your identity**, and reply before the contact finalizes;
-that reply lands automatically over the broker and you do nothing further. So after a
-successful `add_contact`, tell the user the redemption is **done on their side** and the rest
-is a wait on the sender — e.g. *"Invite accepted — the contact will appear in your contact
-list once the sender verifies your identity. Nothing more to do on your end."* Do **not**
-report the contact as already added.
+   kept. If it now introduces itself differently, offer `rename_contact`, but only when the result says the invite was confirmed; do not rename on your own.
+`add_contact` boxes your identity to the inviter, who must **verify your identity** and reply
+before the contact exists. The tool waits a few seconds for that reply:
+- **Added** or **already a contact** → the inviter confirmed this invite; report it as done.
+- **Not confirmed yet** → it is **not in the contact list yet**, and the names in the invite are
+  only what the invite claims. Tell the user their side is done and the rest is a wait on the
+  sender, who may be offline — e.g. *"Invite accepted — the contact will appear in your contact
+  list once the sender verifies your identity."* Do **not** report the contact as already added.
 
 ### Send a message
 "send **hi** to **Bob**" → `send_message({ contact: "Bob", text: "hi" })`. `contact` is a contact name, or the
