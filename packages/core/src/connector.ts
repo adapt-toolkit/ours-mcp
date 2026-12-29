@@ -203,7 +203,7 @@ export async function runConnector(options: ConnectorOptions): Promise<void> {
   let server!: ReturnType<typeof createOursMcpServer>;
   const watchers = new Set<ArrivalWatcher>();
   const nativeWatchers = new Map<string, { client: OursClient; watcher: ArrivalWatcher }>();
-  const seeded = new WeakSet<OursClient>();
+  const seeded = new WeakMap<OursClient, Promise<void>>();
   const nativeSelector = (extra: ToolRequestExtra) => {
     const metadata = extra._meta as Record<string, unknown> | undefined;
     if (metadata && Object.hasOwn(metadata, 'threadId')) {
@@ -217,9 +217,13 @@ export async function runConnector(options: ConnectorOptions): Promise<void> {
         const { session: selector, harness } = nativeSelector(extra);
         const activation = harness === 'claude-code' ? requireClaudeActivation() : undefined;
         const selected = await nativeClientFor(nativeProfile, selector, process.env, { activation });
-        if (!seeded.has(selected)) {
-          if (seed) await seedBinding(selected, identities, seed);
-          else if (harness === 'claude-code') {
+        // Once per client, and every first call waits for it: a second start-up binding
+        // could otherwise arrive after a choose_identity and undo it.
+        let ready = seeded.get(selected);
+        if (!ready) {
+          ready = (async () => {
+            if (seed) return seedBinding(selected, identities, seed);
+            if (harness !== 'claude-code') return;
             const bound = await selected.currentIdentity().catch(error => {
               if (error?.code === 'NOT_BOUND') return undefined;
               throw error;
@@ -228,9 +232,11 @@ export async function runConnector(options: ConnectorOptions): Promise<void> {
             // new Claude selector uses its one persistent SDK session mapping.
             const kept = bound ?? await keepNativeSessionIdentity(selected, nativeProfile, harness, selector);
             rememberBinding(selected, kept.id);
-          }
-          seeded.add(selected);
+          })();
+          seeded.set(selected, ready);
+          ready.catch(() => seeded.delete(selected)); // the next call tries again
         }
+        await ready;
         const existing = nativeWatchers.get(selector);
         if (existing?.client !== selected) {
           existing?.watcher.stop();

@@ -79,6 +79,62 @@ test('a call that failed as one agent is not repeated as another', async () => {
   });
 });
 
+test('a late automatic recovery does not undo a switch', async () => {
+  let release, reached; const gate = new Promise((resolve) => { release = resolve; }), hit = new Promise((resolve) => { reached = resolve; });
+  const watched = [];
+  const d = daemon({ async *watchNotifications(id, { signal }) {
+    watched.push(nameOf(id));
+    yield { event: 'message_received', from: `mail of ${nameOf(id)}` };
+    await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+  } });
+  const choose = d.sdk.chooseIdentity;
+  // The recovery request is held before the daemon sees it.
+  d.sdk.chooseIdentity = async (args) => { if (args.id) { reached(); await gate; } return choose(args); };
+  await session(d, async ({ call, send, server }) => {
+    await call('choose_identity', { name: 'Anna' }); d.bound = null; // the daemon restarted
+    const first = send(); await hit;
+    const announced = [];
+    server.server.sendLoggingMessage = async (message) => { announced.push(JSON.stringify(message)); };
+    server.server.notification = async (message) => { announced.push(JSON.stringify(message)); };
+    const second = call('choose_identity', { name: 'Boris' }); await delay(20);
+    const watcher = new ArrivalWatcher(d.sdk, server); const running = watcher.run();
+    assert.deepEqual(d.chosen, ['Anna'], 'the switch waits for the recovery');
+    release();
+    assert.equal((await first).isError, true, 'the first message is not sent as anyone');
+    assert.notEqual((await second).isError, true);
+    assert.deepEqual(d.chosen, ['Anna', 'id:Anna', 'Boris'], 'the daemon sees the switch last');
+    await send();
+    assert.equal(d.bound, ID.Boris); assert.deepEqual(d.sent, ['Boris']);
+    for (let n = 0; n < 100 && !announced.length; n++) await delay(10);
+    watcher.stop(); await running;
+    assert.deepEqual(watched, ['Boris']);
+    assert.ok(announced.length && announced.every((text) => text.includes('mail of Boris')), announced.join('\n'));
+  });
+});
+
+test('a repeated message is finished as its own agent before a switch', async () => {
+  let release, reached; const gate = new Promise((resolve) => { release = resolve; }), hit = new Promise((resolve) => { reached = resolve; });
+  const d = daemon(); const plain = d.sdk.sendMessage;
+  d.sdk.sendMessage = async (args) => { if (d.bound && !d.sent.length) { reached(); await gate; } return plain(args); };
+  await session(d, async ({ call, send }) => {
+    await call('choose_identity', { name: 'Anna' }); d.bound = null;
+    const first = send(); await hit;
+    const second = call('choose_identity', { name: 'Boris' }); await delay(20); release();
+    await Promise.all([first, second]); await send();
+    assert.deepEqual(d.sent, ['Anna', 'Boris']);
+  });
+});
+
+test('of two switches at once the later one stays', async () => {
+  const d = daemon(); const choose = d.sdk.chooseIdentity;
+  d.sdk.chooseIdentity = async (args) => { if (args.name === 'Anna') await delay(20); return choose(args); };
+  await session(d, async ({ call, send }) => {
+    await Promise.all([call('choose_identity', { name: 'Anna' }), call('choose_identity', { name: 'Boris' })]);
+    d.bound = null; await send();
+    assert.deepEqual(d.sent, ['Boris']);
+  });
+});
+
 test('a refused switch, or removing the agent, leaves nothing to restore', async () => {
   const d = daemon(); const choose = d.sdk.chooseIdentity;
   d.sdk.chooseIdentity = async (args) => { if (args.name === 'Boris') throw new OursError('BOUND_ELSEWHERE', 'in use'); return choose(args); };
