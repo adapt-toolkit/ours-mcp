@@ -31,6 +31,8 @@
 #            files are patched in the working tree for the publish job and NEVER committed, so
 #            N re-derives from npm every run and prerelease history stays clean. By semver every
 #            X.Y.0-nightly.N sorts BELOW X.Y.0, so it can never move @latest.
+#            NIGHTLY_BASE_MAJOR=<M> (nightly only) starts a breaking version line: the nightly base
+#            becomes max(<next-minor(base)>, <M>.0.0), e.g. latest 2.0.10 + M=3 -> 3.0.0-nightly.N.
 #   promote  prerelease→main cut → clean minor (strips the -nightly.N suffix), committed + pushed
 #            + published @latest via the same stable machinery. Deterministic (level-independent).
 
@@ -58,6 +60,10 @@ emit() { [[ -n "${GITHUB_OUTPUT:-}" ]] && printf '%s\n' "$1" >> "$GITHUB_OUTPUT"
 log()  { printf '[bump] %s\n' "$*"; }
 
 case "$MODE" in stable|nightly|promote) ;; *) echo "[bump] unknown OURS_RELEASE_MODE '$MODE' (want stable|nightly|promote)" >&2; exit 1 ;; esac
+BASE_MAJOR="${NIGHTLY_BASE_MAJOR:-}"
+if [[ -n "$BASE_MAJOR" && ! "$BASE_MAJOR" =~ ^[1-9][0-9]*$ ]]; then
+  echo "[bump] NIGHTLY_BASE_MAJOR must be a positive integer, got '$BASE_MAJOR'" >&2; exit 1
+fi
 log "release mode: $MODE"
 
 # Highest existing <minor_base>-nightly.<N> index published for a package on npm, else 0.
@@ -154,6 +160,10 @@ case "$MODE" in
     ;;
   nightly)
     minor_base=$(bump "$base" minor)                      # e.g. 0.11.2 -> 0.12.0
+    if [[ -n "$BASE_MAJOR" ]]; then                       # breaking line, e.g. 2.1.0 -> 3.0.0
+      minor_base=$(printf '%s\n%s\n' "$minor_base" "${BASE_MAJOR}.0.0" | sort -V | tail -1)
+      log "NIGHTLY_BASE_MAJOR=$BASE_MAJOR: nightly base $minor_base"
+    fi
     # N = 1 + highest existing <minor_base>-nightly.* across the WHOLE suite (lockstep + no collision).
     maxn=0
     for entry in "${MANAGED[@]}"; do

@@ -71,3 +71,68 @@ esac
     }
   });
 }
+
+// D2 breaking version line: NIGHTLY_BASE_MAJOR starts the nightly on a new major
+// (3.0.0-nightly.N) instead of the next minor of the published line.
+function runNightly({ latest, versions, baseMajor }) {
+  const temp = mkdtempSync(join(tmpdir(), 'ours-bump-major-'));
+  try {
+    const bin = join(temp, 'bin');
+    const home = join(temp, 'home');
+    mkdirSync(bin); mkdirSync(home);
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+      !key.startsWith('OURS_') && !key.startsWith('GIT_') && !key.startsWith('GITHUB_')
+      && key !== 'NIGHTLY_BASE_MAJOR' && !key.toLowerCase().startsWith('npm_config_')));
+    Object.assign(env, { HOME: home, PATH: `${bin}:${env.PATH}`, GIT_CONFIG_NOSYSTEM: '1',
+      OURS_BUMP_DRY_RUN: '1', OURS_RELEASE_MODE: 'nightly' });
+    if (baseMajor !== undefined) env.NIGHTLY_BASE_MAJOR = baseMajor;
+    writeFileSync(join(bin, 'npm'), `#!/bin/sh
+case "$1:$3" in
+  view:version) echo ${latest} ;;
+  view:versions) echo '${JSON.stringify(versions)}' ;;
+  *) echo "unexpected npm invocation" >&2; exit 90 ;;
+esac
+`, { mode: 0o755 });
+    for (const file of manifests) {
+      mkdirSync(dirname(join(temp, file)), { recursive: true });
+      const json = JSON.parse(readFileSync(join(root, file)));
+      json.version = '2.0.10';
+      if (json.dependencies?.['@ours.network/mcp']) json.dependencies['@ours.network/mcp'] = '2.0.10';
+      writeFileSync(join(temp, file), JSON.stringify(json, null, 2) + '\n');
+    }
+    cpSync(join(root, '.github/workflows/scripts/bump-versions.sh'), join(temp, 'bump.sh'));
+    writeFileSync(join(temp, 'package-lock.json'), '{"fixture":true}\n');
+    const git = (args) => spawnSync('git', args, { cwd: temp, env, encoding: 'utf8' });
+    git(['init', '-q']); git(['add', '.']);
+    git(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fix: fixture']);
+    const r = spawnSync('bash', ['bump.sh'], { cwd: temp, env, encoding: 'utf8', timeout: 30_000 });
+    return { status: r.status, output: `${r.stdout}\n${r.stderr}`,
+      versions: new Set(manifests.map(f => JSON.parse(readFileSync(join(temp, f))).version)) };
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+test('nightly without NIGHTLY_BASE_MAJOR keeps the next-minor line', () => {
+  const r = runNightly({ latest: '2.0.10', versions: ['2.0.10'] });
+  assert.equal(r.status, 0, r.output);
+  assert.deepEqual([...r.versions], ['2.1.0-nightly.1']);
+});
+
+test('nightly with NIGHTLY_BASE_MAJOR=3 over latest 2.0.10 gives 3.0.0-nightly.1', () => {
+  const r = runNightly({ latest: '2.0.10', versions: ['2.0.10', '2.1.0-nightly.7'], baseMajor: '3' });
+  assert.equal(r.status, 0, r.output);
+  assert.deepEqual([...r.versions], ['3.0.0-nightly.1']);
+});
+
+test('nightly with NIGHTLY_BASE_MAJOR=3 continues the existing 3.0.0-nightly index', () => {
+  const r = runNightly({ latest: '2.0.10', versions: ['2.0.10', '3.0.0-nightly.4'], baseMajor: '3' });
+  assert.equal(r.status, 0, r.output);
+  assert.deepEqual([...r.versions], ['3.0.0-nightly.5']);
+});
+
+test('nightly rejects a non-numeric NIGHTLY_BASE_MAJOR', () => {
+  const r = runNightly({ latest: '2.0.10', versions: [], baseMajor: 'three' });
+  assert.notEqual(r.status, 0);
+  assert.match(r.output, /NIGHTLY_BASE_MAJOR/);
+});

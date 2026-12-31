@@ -39,27 +39,26 @@ async function callReadTool(result, { name = 'list_contacts', args = {}, expecte
   }
 }
 
-test('default bound contacts preserve annotated text without structured content', async () => {
+const contact = (name, id, cid, over = {}) => ({ name, introducedAs: name, principalName: 'u@h', principalCid: cid, agentId: id, address: `${id}@${cid}`, type: 'agent', bio: '', ...over });
+const ONE = '1'.repeat(32), BOT = '2'.repeat(32);
+
+test('default bound contacts render label, address and type without structured content', async () => {
   const result = await callReadTool({
-    contacts: [{ name: 'Peer "One"', container_id: 'A'.repeat(64) }],
-    origins: { ['A'.repeat(64)]: 'invite-id' },
-    pending: [{ name: 'Pending', container_id: 'B'.repeat(64), queued: 2 }],
-    roots: { ['A'.repeat(64)]: { root_name: 'Human', root_cid: 'root-cid', role_id: 'Research' } },
-    degraded: [{ cid: 'A'.repeat(64), name: 'Peer "One"', attempts: 1, queued: 3 }],
-    renames: { ['A'.repeat(64)]: 'Old Peer' },
+    contacts: [
+      contact('Peer "One"', ONE, 'A'.repeat(64)),
+      contact('Bot', BOT, 'A'.repeat(64), { type: 'application' }),
+    ],
+    origins: {},
   });
   assert.equal(result.isError, false);
   assert.equal(Object.hasOwn(result, 'structuredContent'), false);
   assert.deepEqual(result, { isError: false, content: [{ type: 'text', text:
-    `Contacts (1):\n• Peer "One" — ${'A'.repeat(64)}  [role "Research" of Human]` +
-    ' — ⚠ keys pending restore (3 queued)' +
-    ' — ⚠ renamed on import (two contacts were named "Old Peer"; do NOT assume the one keeping the bare name is the live one — verify by container id, settle with rename_contact)' +
-    `\n\nPending local introductions (1) — approve/reject with respond_to_introduction:\n• Pending — ${'B'.repeat(64)} (2 queued messages)`,
+    `Contacts (2):\n• Peer "One" @ u@h — ${ONE}@${'A'.repeat(64)} (agent)\n• Bot @ u@h — ${BOT}@${'A'.repeat(64)} (application)`,
   }] });
 });
 
 test('default empty contacts preserve existing text without structured content', async () => {
-  const result = await callReadTool({ contacts: [], origins: {}, pending: [], roots: {}, degraded: [], renames: {} });
+  const result = await callReadTool({ contacts: [], origins: {} });
   assert.equal(result.isError, false);
   assert.equal(Object.hasOwn(result, 'structuredContent'), false);
   assert.deepEqual(result, { isError: false, content: [{ type: 'text', text: 'No contacts yet.' }] });
@@ -72,10 +71,15 @@ test('binding errors preserve text and isError without contacts or hidden retry'
   assert.deepEqual(result.content, [{ type: 'text', text: 'No identity bound to this session.' }]);
 });
 
-for (const contacts of [[], [{ name: 'Peer "One"\n二', container_id: 'C'.repeat(64) }]]) {
-  test(`explicit JSON contacts preserve exact values (${contacts.length} contacts)`, async () => {
-    const result = await callReadTool({ contacts, origins: {}, pending: [], roots: {}, degraded: [], renames: {} }, { args: { format: 'json' } });
-    const payload = { contacts };
+const C = 'C'.repeat(64);
+for (const [contacts, expected] of [
+  [[], []],
+  [[contact('Peer "One"\n二', ONE, C, { type: 'human', bio: 'Says hi', introducedAs: 'One' })],
+   [{ name: 'Peer "One"\n二', introduced_as: 'One', principal_name: 'u@h', address: `${ONE}@${C}`, agent_id: ONE, principal_cid: C, type: 'human', bio: 'Says hi' }]],
+]) {
+  test(`explicit JSON contacts carry every contact field (${contacts.length} contacts)`, async () => {
+    const result = await callReadTool({ contacts, origins: {} }, { args: { format: 'json' } });
+    const payload = { contacts: expected };
     assert.equal(result.isError, false);
     assert.deepEqual(result.structuredContent, payload);
     assert.deepEqual(result.content, [{ type: 'text', text: JSON.stringify(payload) }]);
@@ -116,3 +120,29 @@ for (const name of ['list_contacts', 'list_history']) {
     assert.equal(result.structuredContent, undefined);
   });
 }
+
+test('add_contact reports the names of an invite only after the inviter confirmed it', async () => {
+  const added = { contactName: 'Helper', agentName: 'Trent', principalName: 'u@h', address: `${ONE}@${'A'.repeat(64)}` };
+  const outcomes = [
+    [{ existing: true, confirmed: false }, /not confirmed yet/, /Trent|Helper/],
+    [{ existing: false, confirmed: false }, /not confirmed yet/, /Trent|Helper/],
+    [{ existing: true, confirmed: true }, /Already a contact: "Helper".*introduces itself as "Trent"/, /not confirmed/],
+    [{ existing: false, confirmed: true }, /Added contact "Helper"/, /not confirmed/],
+  ];
+  for (const [state, says, never] of outcomes) {
+    const waits = [];
+    const server = createManagedOursMcpServer({ addContact: async (args) => { waits.push(args.wait_ms); return { ...added, ...state }; } }, 'test', {}, {
+      admit: async () => () => {}, fileContext: { read: async () => {}, write: async () => {}, canRead: async () => {} },
+    });
+    const client = new Client({ name: 'add-contact-test', version: '1' });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    await server.connect(b); await client.connect(a);
+    try {
+      const result = await client.callTool({ name: 'add_contact', arguments: { invite: 'x' } });
+      assert.match(result.content[0].text, says);
+      assert.doesNotMatch(result.content[0].text, never);
+      assert.equal(result.structuredContent.confirmed, state.confirmed);
+      assert.ok(waits[0] > 0 && waits[0] <= 30000);
+    } finally { await client.close(); await server.close(); }
+  }
+});

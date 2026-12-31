@@ -51,6 +51,8 @@ test('PostToolUse matcher accepts plugin-qualified ours tool names', () => {
   assert.ok(matcher.test('mcp__ours-local-testing_ours__choose_identity'));
   assert.ok(matcher.test('ours.choose_identity'));
   assert.ok(matcher.test('mcp__ours__create_temporary_identity'));
+  assert.ok(matcher.test('mcp__ours__create_identity'));
+  assert.ok(!config.hooks.PostToolUse[0].matcher.includes('create_root_identity'), 'the removed root tool is not matched');
 });
 
 test('shipped hooks invoke the package-local bundled runner', () => {

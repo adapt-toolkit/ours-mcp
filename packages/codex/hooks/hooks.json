@@ -26,7 +26,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "choose_identity|create_identity|create_root_identity|create_temporary_identity",
+        "matcher": "choose_identity|create_identity|create_temporary_identity",
         "hooks": [
           {
             "type": "command",

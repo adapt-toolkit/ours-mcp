@@ -43,6 +43,17 @@ export class MonitorWatcher {
     return response.json();
   }
 
+  // The user names an identity; the watch follows its permanent agent ID.
+  async #agentId(identity, signal) {
+    if (this.resolved?.identity !== identity) {
+      const rows = this.profile ? await (await this.#client()).identities() : (await this.#json('/identities', signal)).identities;
+      const row = rows?.find((item) => item.name === identity);
+      if (!row) throw new Error(`no ours identity named "${identity}"`);
+      this.resolved = { identity, id: row.id };
+    }
+    return this.resolved.id;
+  }
+
   async #wake(threadId) {
     if (this.turnActive || this.pending) { this.queued = true; return; }
     this.pending = true;
@@ -74,13 +85,15 @@ export class MonitorWatcher {
     const since = cursor == null ? 'tip' : encodeURIComponent(cursor);
     let data;
     let unread;
+    let agentId;
     try {
+      agentId = await this.#agentId(identity, signal);
       if (this.profile) {
         const client = await this.#client();
-        data = await client.readNotificationPage(identity, { since: cursor == null ? 'tip' : Number(cursor), signal });
+        data = await client.readNotificationPage(agentId, { since: cursor == null ? 'tip' : Number(cursor), signal });
         if (cursor == null) unread = await client.unread();
       } else {
-        data = await this.#json(`/identities/${encodeURIComponent(identity)}/notifications?since=${since}`, signal);
+        data = await this.#json(`/identities/${agentId}/notifications?since=${since}`, signal);
         if (cursor == null) unread = await this.#json('/unread', signal);
       }
     } catch (error) {
@@ -90,7 +103,7 @@ export class MonitorWatcher {
     const next = { identity, threadId, cursor: String(data.cursor ?? cursor ?? '') };
     await this.stateStore.save(next);
     if (cursor == null) {
-      const entry = unread.identities?.find((item) => item.name === identity);
+      const entry = unread.identities?.find((item) => item.id === agentId);
       if (entry && (Number(entry.count) > 0 || Number(entry.files) > 0)) await this.#wake(threadId);
     } else if (Array.isArray(data.events) && data.events.length > 0) {
       await this.#wake(threadId);
@@ -100,6 +113,7 @@ export class MonitorWatcher {
 
   start({ identity, threadId, cursor = null }) {
     this.stop();
+    this.resolved = null;
     this.current = { identity, threadId, cursor };
     this.running = true;
     this.authFailed = false;

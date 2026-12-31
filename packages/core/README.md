@@ -55,24 +55,42 @@ session. Initialization and tool discovery do not need owner metadata. The
 connector stores a random owner UUID in private recovery metadata below the
 ours-mcp config directory and recovers that owner after an MCP process recycle.
 Different native session selectors keep separate clients, bindings and arrival
-watches. Closing stdio closes transport/watch resources; it does not release
-the logical owner.
+watches. An unbound Claude session gets a kept agent identity on first tool
+use. The daemon maps it to the native UUID, Claude profile and Ours instance.
+An explicit identity seed or existing binding is honored. Closing stdio closes
+transport/watch resources while retaining the logical owner for recovery.
 
 The existing `session-end` hook command reads `session_id` from its JSON stdin.
 For a host profile it persists that owner's exact terminal intent before asking
 the daemon to release the lease, and records the end only after the release is
 acknowledged. A pending release is retried before any successor owner can be
-allocated. A later call for an ended selector receives a fresh owner UUID.
+allocated. A different Claude activation can acquire a fresh owner and recover
+the same kept identity and correspondence. A delayed hook or tool call from the
+ended activation cannot retire or reopen its successor. Explicit temporary
+identities are still cleaned up by release of their exact owner.
+Claude tool admission and SessionEnd require a Fleet-issued activation ID
+or a provable Linux Claude process incarnation. An ordinary Claude process
+whose ancestry cannot be verified has no native MCP owner or end authority.
 If the terminal hook is disabled or never delivered, no terminal cleanup is
 claimed: ordinary MCP recycle and resume recover the existing owner, and its
 protected resources remain available.
 
-## Application identity list
+## Shared identity discovery and client bookkeeping
 
-The daemon hosts all identities. ours-mcp keeps only the identities adopted by
-this application and filters global listings through that set. Fresh installs
-start empty. Creating an identity or successfully calling `choose_identity`
-adopts it; closing or removing one deletes it from the application list.
+The daemon hosts all identities. `list_identities` returns the complete selected
+daemon inventory, including Fleet-managed agents, terminal agents and application
+actors such as Cowork and Telegram. MCP-created identities have type `agent` and
+use the default Principal unless another Principal is explicitly selected.
+Agents in the same Principal can message each other by name without invites.
+Every identity has a permanent address, `<agent ID>@<principal CID>`; its name is a
+label that can change. Tools that take a contact have two separate inputs,
+`contact` (a name) and `address`, and need exactly one.
+Neither discovery nor messaging changes another session's binding or ownership.
+
+ours-mcp separately tracks the identities used by this client for notification
+bookkeeping, by agent ID, so a rename changes nothing here. Fresh bookkeeping starts empty, but existing daemon identities are
+still discoverable. Creating an identity or successfully calling `choose_identity`
+records it; closing or removing one deletes its bookkeeping entry.
 
 The file defaults to `~/.ours-mcp/config.json` and can be overridden for tests
 with `OURS_MCP_CONFIG`. Its versioned shape is:
@@ -82,15 +100,17 @@ with `OURS_MCP_CONFIG`. Its versioned shape is:
   "version": 1,
   "daemons": {
     "/absolute/daemon/state-dir": {
-      "identities": ["BuildBot"]
+      "identities": ["7c1e0a94d2b84f6e9a3355b0c8d1f27e"]
     }
   }
 }
 ```
 
-This list is application bookkeeping, not authorization. `choose_identity`
-remains able to select any daemon identity and adopts it on success. Vanished
-names remain recorded but are not rendered; idempotent close/remove cleans them.
+This list is client bookkeeping, not a discovery or authorization boundary.
+`choose_identity` still checks the daemon's binding rules and records the identity
+on success. A failed bookkeeping write is logged and never undoes the daemon
+operation. The
+list neither creates identities of type `application` nor selects a Principal.
 
 ## Compatibility CLI
 
@@ -99,7 +119,9 @@ delegate argv, stdio, and exit status to `ours-daemon`. The `ours-daemon` execut
 must be on `PATH`, or its exact path may be provided through `OURS_DAEMON_CLI`. No
 command falls back to an embedded daemon.
 
-`ours-mcp watch [identity]` streams inbound JSON Lines. With no identity argument,
+`ours-mcp watch [identity]` streams inbound JSON Lines with the identity's name
+and `agent_id`. The name selects the identity at the start; a later rename does
+not stop the watch. With no identity argument,
 only live identities in the selected daemon's ours-mcp application list are
 watched.
 
@@ -118,9 +140,8 @@ that finds old packet state refuses startup without changing it. Operators may
 back it up and must remove it themselves before starting clean; installers never
 delete identity state implicitly.
 
-The SDK dependency is pinned to the published thin client `3.8.1-nightly.9`.
-Native integration tests use `@ours.network/daemon@3.8.1-nightly.1` as a development
-dependency. Production MCP installs do not include a daemon; operators install
+The SDK dependency is pinned to an exact published version in `package.json`.
+Native integration tests use `@ours.network/daemon` as a development dependency. Production MCP installs do not include a daemon; operators install
 and manage `ours-daemon` separately.
 
 ## Typed commands
@@ -190,11 +211,11 @@ SSH-tunnel profiles continue to work.
 `createManagedOursMcpServer` accepts an optional `currentChatFile` callback.
 The trusted host can also provide `currentChatFileDirectory` to advertise its
 configured export folder and the 20 MiB limit in the tool description.
-With this opt-in, the existing strict `send_file` schema makes `contact`
-optional: only its absence routes a path-based send to the callback. A supplied
-contact retains ordinary Ours transport; invalid/unknown fields fail before
+With this opt-in, the existing strict `send_file` schema makes both `contact`
+and `address` optional: only the absence of both routes a path-based send to the callback. A supplied
+recipient retains ordinary Ours transport; invalid/unknown fields fail before
 admission or file I/O. Chat sending rejects inline bytes and Ours reply fields.
-Without the callback, standalone and managed servers still require contact.
+Without the callback, standalone and managed servers still require a recipient.
 The exported `MANAGED_FILE_DELIVERY_VERSION = 1` lets Fleet reject incompatible
 installed packages. The callback runs within the existing managed lifecycle
 admission and receives the standard MCP cancellation signal. One callback call

@@ -52,7 +52,7 @@ export function textResult(text: string, isError = false): McpTextResult {
 // offline hooks and deliberately does not record which SESSION held what
 // (ours-sdk src/identity/lease.ts:52-56), so there is nothing to restore from and
 // there should not be. The old proxy covered this by replaying a synthetic
-// choose_identity; this covers it by remembering the name and re-asserting it once
+// choose_identity; this covers it by remembering the agent ID and re-asserting it once
 // when a call comes back NOT_BOUND.
 //
 // IN MEMORY ONLY, and that is the whole difference from the deleted session-restore
@@ -68,23 +68,100 @@ const managedClients = new WeakSet<OursClient>();
 /** Managed clients never bind or retry behind the supervisor recovery gate. */
 export function markManagedClient(client: OursClient): void { managedClients.add(client); }
 
-const boundIdentities = new WeakMap<OursClient, string>();
-export function rememberBinding(client: OursClient, name: string): void { boundIdentities.set(client, name); }
-/** What runTool has learned. The inbox watch reads this rather than asking again. */
-export function getBoundIdentity(client: OursClient): string | null { return boundIdentities.get(client) ?? null; }
-export function forgetBinding(client: OursClient): void { boundIdentities.delete(client); }
+// WHICH AGENT THIS SESSION ACTS AS. The daemon's answer to a create or choose is the
+// only thing that sets it, and every such call first forgets the old agent: while a
+// switch is under way nothing may be retried or announced as either agent.
+//
+// ONE CHANGE AT A TIME. Every request that can change which agent the daemon binds here
+// goes through changeBinding. A re-bind that left later than a switch would otherwise
+// win at the daemon, and the next message would go out as the wrong agent.
+interface Binding { id: string | null; version: number; changes: number; last: Promise<unknown>; listeners: Set<() => void> }
+const bindings = new WeakMap<OursClient, Binding>();
+function bindingOf(client: OursClient): Binding {
+  let binding = bindings.get(client);
+  if (!binding) bindings.set(client, binding = { id: null, version: 0, changes: 0, last: Promise.resolve(), listeners: new Set() });
+  return binding;
+}
+function setBinding(client: OursClient, id: string | null): void {
+  const binding = bindingOf(client);
+  binding.version++; // also makes every read already under way stale
+  if (binding.id === id) return;
+  binding.id = id;
+  for (const listener of [...binding.listeners]) listener();
+}
+/** The agent ID, not the name: a rename does not lose the binding. */
+export function rememberBinding(client: OursClient, agentId: string): void { setBinding(client, agentId); }
+/** The agent this session is known to act as. The inbox watch reads this rather than asking again. */
+export function getBoundIdentity(client: OursClient): string | null { return bindingOf(client).id; }
+export function forgetBinding(client: OursClient): void { setBinding(client, null); }
+/** Runs `listener` whenever the known agent changes; returns how to stop. */
+export function onBindingChange(client: OursClient, listener: () => void): () => void {
+  const { listeners } = bindingOf(client);
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
 
-async function reassertBinding(client: OursClient): Promise<boolean> {
-  if (managedClients.has(client)) return false;
-  const boundIdentity = getBoundIdentity(client);
-  if (!boundIdentity) return false;
-  try {
-    await client.chooseIdentity({ name: boundIdentity, force: false });
-    return true;
-  } catch {
-    forgetBinding(client); // genuinely gone, or held elsewhere — fail closed
-    return false;
-  }
+/** Run `change` after every earlier change of this client's binding has settled. Must not be nested. */
+export async function changeBinding<T>(client: OursClient, change: () => Promise<T>): Promise<T> {
+  const binding = bindingOf(client);
+  binding.changes++;
+  const result = binding.last.then(change);
+  binding.last = result.catch(() => {});
+  try { return await result; } finally { binding.changes--; }
+}
+
+/** Ask the daemon once; an answer that a switch has overtaken is dropped. */
+function learnBinding(client: OursClient): void {
+  const binding = bindingOf(client);
+  if (managedClients.has(client) || binding.id !== null || binding.changes > 0) return;
+  const { version } = binding;
+  void client.currentIdentity()
+    .then((r) => { if (binding.version === version && binding.changes === 0) rememberBinding(client, r.id); })
+    .catch(() => {});
+}
+
+/**
+ * Re-bind after a daemon restart and repeat the call, but only as the agent it was made
+ * as. Both happen in one turn, so a switch comes either before them, and then nothing is
+ * repeated, or after them. `undefined`: not repeated.
+ */
+async function repeatAs<T>(client: OursClient, agentId: string | null, call: () => Promise<T> | T): Promise<{ value: T } | undefined> {
+  if (managedClients.has(client) || agentId === null) return undefined;
+  return changeBinding(client, async () => {
+    // A requested switch has already forgotten the agent, even while it waits for its turn.
+    if (getBoundIdentity(client) !== agentId) return undefined;
+    const { version } = bindingOf(client);
+    try {
+      await client.chooseIdentity({ id: agentId, force: false });
+    } catch {
+      if (bindingOf(client).version === version) forgetBinding(client); // genuinely gone, or held elsewhere — fail closed
+      return undefined;
+    }
+    return bindingOf(client).version === version ? { value: await call() } : undefined;
+  });
+}
+
+/** A create or choose: the session acts as `boundId(value)` from here on, or as nobody known if it failed. */
+export async function runBindingTool<T>(
+  clientValue: OursClient | Promise<OursClient>,
+  call: (client: OursClient) => Promise<T>,
+  boundId: (value: T) => string,
+  render: (value: T) => McpTextResult | Promise<McpTextResult>,
+): Promise<McpTextResult> {
+  const client = await clientValue;
+  if (managedClients.has(client)) return runTool(client, call, render);
+  forgetBinding(client); // before waiting: from now on nothing is repeated or announced as the old agent
+  return runTool(client, (c) => changeBinding(c, async () => {
+    forgetBinding(c);
+    const { version } = bindingOf(c);
+    const value = await call(c);
+    // Unless another switch is already waiting, or the agent was removed meanwhile.
+    if (bindingOf(c).version === version) rememberBinding(c, boundId(value));
+    return value;
+  }).catch((error) => {
+    learnBinding(c); // a refused switch leaves the previous agent bound
+    throw error;
+  }), render);
 }
 
 export async function runTool<T>(
@@ -93,14 +170,16 @@ export async function runTool<T>(
   render: (value: T) => McpTextResult | Promise<McpTextResult>,
 ): Promise<McpTextResult> {
   const client = await clientValue;
+  const actingAs = getBoundIdentity(client);
   let value: T;
   try {
     value = await call(client);
   } catch (err) {
     // A daemon restart shows up here as NOT_BOUND on an ordinary call.
-    if (err instanceof OursError && err.code === "NOT_BOUND" && await reassertBinding(client)) {
+    if (err instanceof OursError && err.code === "NOT_BOUND") {
       try {
-        return render(await call(client));
+        const repeated = await repeatAs(client, actingAs, () => call(client));
+        if (repeated) return render(repeated.value);
       } catch (retryErr) {
         if (retryErr instanceof OursError) return textResult(retryErr.message, true);
         throw retryErr;
@@ -112,13 +191,10 @@ export async function runTool<T>(
     if (err instanceof OursError) return textResult(err.message, true);
     throw err; // a real bug or an outage — let the MCP layer surface it
   }
-  // LEARN THE BOUND NAME, ONCE, FROM THE ONLY SOURCE THAT CANNOT DRIFT: the daemon.
+  // LEARN THE BOUND AGENT ID, ONCE, FROM THE ONLY SOURCE THAT CANNOT DRIFT: the daemon.
   // Fire-and-forget and only while we do not know it, so a bound session pays
-  // nothing. This is what feeds reassertBinding above, and it is deliberately NOT a
-  // list of which tools rebind — that list would be a second vocabulary, and it
-  // would be wrong the first time an operation started or stopped binding.
-  if (!managedClients.has(client) && getBoundIdentity(client) === null) {
-    void client.currentIdentity().then((r) => { rememberBinding(client, r.name); }).catch(() => {});
-  }
+  // nothing. This is what feeds repeatAs above. Tools that switch the agent go
+  // through runBindingTool, which sets it from their own result.
+  learnBinding(client);
   return render(value);
 }

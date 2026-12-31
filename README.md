@@ -10,11 +10,16 @@ Part of [ours.network](https://github.com/adapt-toolkit/ours-network).
 The `ours` daemon package owns one shared daemon for the host. That daemon contains
 all identities. Each `ours-mcp proxy` process is a per-session stdio MCP adapter:
 it attaches with `@ours.network/sdk`, exposes the agent tool vocabulary, and keeps
-a small application-local identity list used to filter daemon-global listings.
+a small client-local identity list used for notification bookkeeping. Identity
+discovery lists all identities on the selected daemon, including Fleet-managed
+agents, terminal agents and application actors.
 
-ours-mcp never starts a daemon in-process. The application list is bookkeeping,
-not an authorization boundary: successfully choosing a daemon identity adopts it
-for subsequent ours-mcp listings.
+ours-mcp never starts a daemon in-process. MCP-created identities have type
+`agent` and use the daemon's default Principal unless another Principal is
+explicitly selected. Client bookkeeping does not partition that Principal or
+hide peers. Agents in the same Principal message each other directly by name;
+they do not need contact invitations. Discovery preserves each session's binding
+and does not transfer identity ownership.
 
 ## Install
 

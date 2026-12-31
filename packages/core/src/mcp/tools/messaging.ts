@@ -1,28 +1,3 @@
-// The message-send, file-send and unread-message tools over `@ours.network/sdk`.
-//
-//   send_message  send_file  get_messages
-//
-// Each handler does the three things src/mcp/tool.ts allows and nothing else:
-// take its zod arguments, call ONE SDK operation with the session context, render
-// the typed result. There is no `withScopeAsync`, no `mutatingTx`, no
-// `identities.get` and no hand-built error string in this file — if one appears,
-// the conversion has regressed.
-//
-// ----- WHAT MOVED INTO THE SDK AND MUST NOT BE REPEATED HERE ----------------
-// the established `log('[e2e-route] …')` / `log('[migration] …')` verdict lines and
-// the `send_not_retained` notify-log entry are DAEMON-SCOPED SIDE EFFECTS and
-// travel with the engine — ours-sdk src/api/messaging.ts:100-121 and 198-214 run
-// them. Re-emitting them here would double every route log and write the notify
-// entry twice, which the connector's notification stream reads back.
-//
-// ----- WHAT DID NOT MOVE ----------------------------------------------------
-// Every rendered sentence below. The SDK returns a verdict carrying `wireId`,
-// `cid`, `queued` and `notRetained` and no prose, precisely so the wording stays
-// here. The ONE exception is `kind: 'introduced'`, whose text is FINISHED prose
-// from sendViaSibling / sendViaLocalBook describing an introduction that has
-// already happened. Pass that string straight to textResult
-// and so does this file. Re-deriving those two sentences here is
-// exactly the drift the split exists to prevent.
 import { localFileContext, type FileExecutionContext } from '../file-context.js';
 
 import { z } from 'zod';
@@ -32,6 +7,7 @@ import {
 } from '@ours.network/sdk';
 import type { OursClient } from '@ours.network/sdk';
 
+import { contactSelector, selected, shown } from '../contact-selector.js';
 import { runTool, type McpTextResult, type OursClientProvider, type ToolRequestExtra } from '../tool.js';
 
 function sendResult<T extends object>(text: string, outcome: T, isError = false): McpTextResult {
@@ -59,17 +35,15 @@ export function registerMessagingTools(
 ): void {
   server.tool('bound')(
     'send_message',
-    'Send an end-to-end-encrypted message to a known contact (by name or container id). ' +
-      'If the recipient is not a contact yet, the connection is established automatically ' +
-      'when possible: an intra-root sibling (a role under the same root) connects via its ' +
-      'delegation cert, and an identity published in the host-local contact book connects ' +
-      'via a registrar introduction — either way the message is delivered with the ' +
-      'introduction, no invite needed. To reply to a specific message, pass ' +
+    'Send an end-to-end-encrypted message to a contact (by name or by address), or to another ' +
+      'identity in the same principal (no contact needed). A name that several contacts share is ' +
+      'refused with their addresses. An identity in another principal must be a contact first ' +
+      '(generate_invite / add_contact). To reply to a specific message, pass ' +
       'reply_to_wire_id (from get_messages or list_history) and optionally ' +
       'reply_to_sentence (1-based index of the sentence you are answering). ' +
       'Requires a bound identity.',
     {
-      contact: z.string().min(1).describe('Contact name or container id to send to.'),
+      ...contactSelector,
       text: z.string().min(1).describe('The message text.'),
       reply_to_wire_id: z
         .string()
@@ -82,45 +56,29 @@ export function registerMessagingTools(
         .optional()
         .describe('Optional 1-based sentence index in the replied-to message.'),
     },
-    async ({ contact, text, reply_to_wire_id, reply_to_sentence }, extra) =>
+    async ({ contact, address, text, reply_to_wire_id, reply_to_sentence }, extra) =>
       runTool(
         clientFor(extra),
-        (c) => c.sendMessage({ contact, text, reply_to_wire_id, reply_to_sentence }),
+        (c) => c.sendMessage({ ...selected('send_message', { contact, address }), text, reply_to_wire_id, reply_to_sentence }),
         (v) => {
           switch (v.kind) {
             case 'refused':
               return sendResult(
-                `Couldn't send to "${contact}" (wire_id ${v.wireId}): their end-to-end encryption must be ` +
-                `re-established after an upgrade before messages can go through. It was NOT sent and NOT ` +
-                `downgraded to the old channel — the system re-offers the upgrade automatically; try again shortly.`,
+                `Couldn't send to ${shown({ contact, address })} (wire_id ${v.wireId}): the peer’s encryption bundle is unavailable.`,
                 v,
                 true);
-            case 'migrating':
-              return sendResult(
-                `Message queued for "${contact}" (wire_id ${v.wireId}) — an encryption upgrade is completing; ` +
-                `it will send automatically the moment the migration goes active ` +
-                `(${v.queued} message${v.queued === 1 ? '' : 's'} queued).`, v);
             case 'e2e':
               if (v.notRetained) {
                 return sendResult(
-                  `Message sent to "${contact}" over the end-to-end session (wire_id ${v.wireId}) — ` +
+                  `Message sent to ${shown({ contact, address })} over the end-to-end session (wire_id ${v.wireId}) — ` +
                   'WARNING: the message body exceeds the redrive budget, so it is NOT retained for automatic ' +
                   'resend. If the recipient loses its session, this message will NOT re-deliver automatically — ' +
                   'confirm receipt or resend once the contact is confirmed back.', v,
                 );
               }
-              return sendResult(`Message sent to "${contact}" over the upgraded end-to-end session (wire_id ${v.wireId}).`, v);
-            case 'deferred':
-              return sendResult(
-                `Message queued for "${contact}" (wire_id ${v.wireId}) — the contact's encryption keys are being ` +
-                `re-established after an upgrade (contact restore in progress); delivery is automatic once ` +
-                `restored (${v.queued} message${v.queued === 1 ? '' : 's'} queued).`, v);
-            // The contact-miss fallback. `text` is finished prose from the SDK,
-            // so pass it through without rebuilding or rewording it here.
-            case 'introduced':
-              return sendResult(v.text, v);
+              return sendResult(`Message sent to ${shown({ contact, address })} over the end-to-end session (wire_id ${v.wireId}).`, v);
             default:
-              return sendResult(`Message sent to "${contact}" (wire_id ${v.wireId}).`, v);
+              return sendResult(`Message sent to ${shown({ contact, address })} (wire_id ${v.wireId}).`, v);
           }
         },
       ),
@@ -128,15 +86,16 @@ export function registerMessagingTools(
 
   server.registerTool('filesystem')(
     'send_file',
-    { description: (currentChatFile ? 'Omit contact to attach a file to this ACP chat. ' + (currentChatFileDirectory ? `Write the completed file under ${JSON.stringify(currentChatFileDirectory)} relative to your working directory, then pass its path (maximum 20 MiB). ` : '') + 'Provide path; no inline bytes or reply fields for chat delivery. One attempt, no automatic retries. Specify contact to send through Ours. ' : '') +
-    'Send a file to a known contact (by name or container id). Provide EITHER `path` ' +
+    { description: (currentChatFile ? 'Omit contact and address to attach a file to this ACP chat. ' + (currentChatFileDirectory ? `Write the completed file under ${JSON.stringify(currentChatFileDirectory)} relative to your working directory, then pass its path (maximum 20 MiB). ` : '') + 'Provide path; no inline bytes or reply fields for chat delivery. One attempt, no automatic retries. Specify contact or address to send through Ours. ' : '') +
+    'Send a file to a contact (by name or by address). Provide EITHER `path` ' +
       '(the connector reads it as your OS user) OR `data_base64` + `filename` (inline bytes). ' +
       'Files and text are distinct messages — to caption a file, also send_message. ' +
       'Requires a bound identity.',
     inputSchema: z.object({
-      contact: currentChatFile
-        ? z.string().min(1).regex(/\S/).optional().describe('Ours recipient. Omit ONLY to attach to this ACP chat.')
-        : z.string().min(1).describe('Contact name or container id to send to.'),
+      ...contactSelector,
+      ...(currentChatFile ? {
+        contact: z.string().min(1).regex(/\S/).optional().describe('Name of the Ours recipient. Omit both contact and address ONLY to attach to this ACP chat.'),
+      } : {}),
       path: z.string().min(1).optional().describe('Filesystem path to the file to send (preferred). Read by the ours connector as YOUR OS user, then streamed to the daemon.'),
       data_base64: z.string().min(1).optional().describe('Inline file bytes, base64-encoded (alternative to path).'),
       filename: z.string().min(1).optional().describe('Filename to advertise (required with data_base64; defaults to basename of path).'),
@@ -154,10 +113,10 @@ export function registerMessagingTools(
     // Passing `path` straight through typechecks perfectly and fails only at
     // runtime, on someone else's machine, with a permissions error that has no
     // workaround. A green compile on this handler is not evidence of correctness.
-    async ({ contact, path, data_base64, filename, mime, reply_to_wire_id, reply_to_sentence }, extra) => {
-      if (contact === undefined) {
+    async ({ contact, address, path, data_base64, filename, mime, reply_to_wire_id, reply_to_sentence }, extra) => {
+      if (currentChatFile && contact === undefined && address === undefined) {
         extra.signal.throwIfAborted();
-        if (!currentChatFile || !path || data_base64 !== undefined || reply_to_wire_id !== undefined || reply_to_sentence !== undefined)
+        if (!path || data_base64 !== undefined || reply_to_wire_id !== undefined || reply_to_sentence !== undefined)
           throw Error('Current chat delivery requires path only, without Ours reply fields');
         const attachment = await currentChatFile({ path, filename, mime }, extra);
         return { ...sendResult(`File "${attachment.name}" attached to this ACP chat (${attachment.size} B).`, attachment),
@@ -167,12 +126,13 @@ export function registerMessagingTools(
         clientFor(extra),
         async (c) => {
           extra.signal.throwIfAborted();
+          const recipient = selected('send_file', { contact, address });
           const inputs = Number(Boolean(path)) + Number(Boolean(data_base64));
           if (inputs !== 1) {
             throw new OursError('FILE_UNREADABLE', 'send_file requires exactly one of path or data_base64.');
           }
           if (!path) {
-            return c.sendFile({ contact, data_base64, filename, mime, reply_to_wire_id, reply_to_sentence });
+            return c.sendFile({ ...recipient, data_base64, filename, mime, reply_to_wire_id, reply_to_sentence });
           }
           const source = await files.read(path, extra);
           let staged: { upload_id: string };
@@ -183,7 +143,7 @@ export function registerMessagingTools(
           } finally { await source.close(); }
           extra.signal.throwIfAborted();
           return c.sendFile({
-            contact,
+            ...recipient,
             upload_id: staged.upload_id,
             filename,
             mime,
@@ -199,36 +159,20 @@ export function registerMessagingTools(
           switch (v.kind) {
             case 'refused':
               return sendResult(
-                `Couldn't send ${desc} to "${contact}" (wire_id ${v.wireId}): their end-to-end encryption must be ` +
-                `re-established after an upgrade first. It was NOT sent and NOT downgraded; the system re-offers ` +
-                `the upgrade automatically — try again shortly.`, v,
-                true);
-            case 'migrating':
-              return sendResult(
-                `${desc} not sent to "${contact}" yet — an encryption upgrade is completing; retry the file once ` +
-                `the migration goes active (files aren't auto-queued like messages).`, v,
+                `Couldn't send ${desc} to ${shown({ contact, address })} (wire_id ${v.wireId}): the peer’s encryption bundle is unavailable.`, v,
                 true);
             case 'e2e':
               if (v.notRetained) {
                 return sendResult(
-                  `${desc} sent to "${contact}" over the end-to-end session (wire_id ${v.wireId}) — ` +
+                  `${desc} sent to ${shown({ contact, address })} over the end-to-end session (wire_id ${v.wireId}) — ` +
                   'WARNING: the file exceeds the 2 MiB redrive budget, so it is NOT retained for automatic ' +
                   'resend. If the recipient loses its session (e.g. it was mid-restart), this file will NOT ' +
                   're-deliver automatically — confirm receipt or resend it once the contact is confirmed back.', v,
                 );
               }
-              return sendResult(`${desc} sent to "${contact}" over the upgraded end-to-end session (wire_id ${v.wireId}).`, v);
-            // UNREACHABLE for send_file, and present only because FileSendOutcome
-            // is SendOutcome & {…} so it inherits the union member. sendFile has NO
-            // contact-miss fallback: send_file has no `/Unknown contact/` branch
-            // here (ours-sdk src/api/files section, messaging.ts:145-149) — so a file
-            // to a stranger is simply a failure. Rendering the SDK's own finished
-            // prose is the only honest thing to do if that ever changes; inventing a
-            // sentence here would not be.
-            case 'introduced':
-              return sendResult(v.text, v);
+              return sendResult(`${desc} sent to ${shown({ contact, address })} over the end-to-end session (wire_id ${v.wireId}).`, v);
             default:
-              return sendResult(`${desc} sent to "${contact}" (wire_id ${v.wireId}).`, v);
+              return sendResult(`${desc} sent to ${shown({ contact, address })} (wire_id ${v.wireId}).`, v);
           }
         },
       );

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync,
   rmSync, statSync, writeFileSync,
@@ -104,6 +104,14 @@ function ownerFor(hostState, expectedInstanceId, ownerInstanceId) {
 
 const root = mkdtempSync(join(tmpdir(), 'ours-native-profile-'));
 const daemonState = join(root, 'daemon');
+// Per-identity state directory: STATE_DIR/identities/<agent ID>. The agent ID of a name is
+// remembered from the daemon's table, so a deleted identity's directory can still be checked.
+const agentIds = new Map();
+const identityState = (name) => {
+  for (const row of JSON.parse(readFileSync(join(daemonState, 'identities.json'), 'utf8')).identities) agentIds.set(row.name, row.id);
+  assert.ok(agentIds.has(name), `the daemon has or had ${name}`);
+  return join(daemonState, 'identities', agentIds.get(name));
+};
 const hostState = join(root, 'host');
 const deliveryState = join(root, 'delivery');
 for (const directory of [daemonState, hostState, deliveryState]) mkdirSync(directory, { mode: 0o700 });
@@ -178,35 +186,47 @@ try {
   assert.equal(missing.result?.isError, true, JSON.stringify(missing));
   assert.match(JSON.stringify(missing), /Native session metadata is missing or invalid/);
 
-  const permanentA = await proxy.call('create_root_identity', {
-    name: 'NativePermanent', bio: '', expose_local: false, local_auto_accept: true,
+  const permanentA = await proxy.call('create_identity', {
+    name: 'NativePermanent', bio: '',
   }, sessionA);
   assert.equal(permanentA.result?.isError, false, JSON.stringify(permanentA));
   const activeA = records(hostState, expectedInstanceId).find((row) => row.value.state === 'active');
   assert.ok(activeA);
   assert.equal(statSync(activeA.path).mode & 0o077, 0, 'native record is private');
   const ownerA = activeA.value.ownerInstanceId;
+  const noProof = await connectProxy({ ...proxyEnv, CLAUDE_CODE_SESSION_ID: sessionA }, 'unproven-claude');
+  try {
+    const refused = await noProof.call('current_identity');
+    assert.match(JSON.stringify(refused), /Claude activation could not be verified/);
+  } finally { await stopProxy(noProof); }
+  const unprovenEnd = spawnSync(process.execPath, [cli, 'session-end'], {
+    env: { ...proxyEnv, OURS_NATIVE_HARNESS: 'claude-code' },
+    input: JSON.stringify({ session_id: sessionA }), encoding: 'utf8', timeout: 5000,
+  });
+  assert.notEqual(unprovenEnd.status, 0, 'an unproven Claude end cannot retire a legacy owner');
+  assert.match(unprovenEnd.stderr, /Claude activation could not be verified/);
+  assert.equal(ownerFor(hostState, expectedInstanceId, ownerA).value.state, 'active');
 
   const unboundB = await proxy.call('current_identity', {}, sessionB);
   assert.equal(unboundB.result?.isError, false, JSON.stringify(unboundB));
   assert.match(JSON.stringify(unboundB), /No identity bound/);
   const permanentB = await proxy.call('create_identity', {
-    name: 'NativeSibling', bio: '', expose_local: false, local_auto_accept: true,
+    name: 'NativeSibling', bio: '',
   }, sessionB);
   assert.equal(permanentB.result?.isError, false, JSON.stringify(permanentB));
   const currentA = await proxy.call('current_identity', {}, sessionA);
   assert.match(JSON.stringify(currentA), /NativePermanent/, 'selector A binding survives selector B calls');
 
   const switchedTemp = await proxy.call('create_temporary_identity', {
-    name: 'SwitchedTemporary', bio: '', expose_local: false, local_auto_accept: true,
+    name: 'SwitchedTemporary', bio: '',
   }, sessionA);
   assert.equal(switchedTemp.result?.isError, false, JSON.stringify(switchedTemp));
 
   const temporaryA = await proxy.call('create_temporary_identity', {
-    name: 'NativeTemporary', bio: '', expose_local: false, local_auto_accept: true,
+    name: 'NativeTemporary', bio: '',
   }, sessionA);
   assert.equal(temporaryA.result?.isError, false, JSON.stringify(temporaryA));
-  assert.ok(existsSync(join(daemonState, 'NativeTemporary')));
+  assert.ok(existsSync(identityState('NativeTemporary')));
   const ownerB = records(hostState, expectedInstanceId)
     .find((row) => row.value.state === 'active' && row.value.ownerInstanceId !== ownerA)?.value.ownerInstanceId;
   assert.ok(ownerB && ownerB !== ownerA, 'different selectors use different owner UUIDs');
@@ -231,14 +251,14 @@ try {
       assert.equal(result.error, undefined);
       assert.notEqual(result.status, 0, 'missing/invalid profile must refuse terminal cleanup');
       assert.equal(readFileSync(ownerFor(hostState, expectedInstanceId, ownerA).path, 'utf8'), beforeInvalid, 'failed profile resolution retains owner state');
-      assert.ok(existsSync(join(daemonState, 'NativeTemporary')), 'invalid profile cannot delete server identity state');
+      assert.ok(existsSync(identityState('NativeTemporary')), 'invalid profile cannot delete server identity state');
     }
   } finally { writeFileSync(profilePath, savedProfile, {mode:0o600}); }
   await sessionEnd(proxyEnv, sessionA);
-  assert.ok(!existsSync(join(daemonState, 'NativeTemporary')), 'exact SessionEnd removes owned temporary state');
-  assert.ok(!existsSync(join(daemonState, 'SwitchedTemporary')), 'SessionEnd also removes switched-away temporary identities');
-  assert.ok(existsSync(join(daemonState, 'NativePermanent')), 'SessionEnd preserves permanent state');
-  assert.ok(existsSync(join(daemonState, 'NativeSibling')), 'SessionEnd preserves sibling state');
+  assert.ok(!existsSync(identityState('NativeTemporary')), 'exact SessionEnd removes owned temporary state');
+  assert.ok(!existsSync(identityState('SwitchedTemporary')), 'SessionEnd also removes switched-away temporary identities');
+  assert.ok(existsSync(identityState('NativePermanent')), 'SessionEnd preserves permanent state');
+  assert.ok(existsSync(identityState('NativeSibling')), 'SessionEnd preserves sibling state');
   assert.equal(ownerFor(hostState, expectedInstanceId, ownerA).value.state, 'ended');
   await sessionEnd(proxyEnv, sessionA);
   assert.equal(ownerFor(hostState, expectedInstanceId, ownerA).value.state, 'ended', 'duplicate SessionEnd is idempotent');
@@ -269,9 +289,10 @@ try {
   const chosePending = await proxy.call('choose_identity', { name: 'NativePermanent', force: false }, pendingSession);
   assert.equal(chosePending.result?.isError, false, JSON.stringify(chosePending));
   const pendingTemp = await proxy.call('create_temporary_identity', {
-    name: 'PendingTemporary', bio: '', expose_local: false, local_auto_accept: true,
+    name: 'PendingTemporary', bio: '',
   }, pendingSession);
   assert.equal(pendingTemp.result?.isError, false, JSON.stringify(pendingTemp));
+  assert.ok(existsSync(identityState('PendingTemporary')));
   const pendingRecord = records(hostState, expectedInstanceId)
     .find((row) => row.value.state === 'active' && ![freshA.ownerInstanceId, ownerB].includes(row.value.ownerInstanceId));
   assert.ok(pendingRecord);
@@ -279,21 +300,45 @@ try {
   writeFileSync(pendingRecord.path, `${JSON.stringify({ ...pendingRecord.value, state: 'pending' }, null, 2)}\n`, { mode: 0o600 });
   const recoveredPending = await proxy.call('current_identity', {}, pendingSession);
   assert.match(JSON.stringify(recoveredPending), /No identity bound/);
-  assert.ok(!existsSync(join(daemonState, 'PendingTemporary')), 'pending terminal intent is recovered before successor allocation');
+  assert.ok(!existsSync(identityState('PendingTemporary')), 'pending terminal intent is recovered before successor allocation');
   const pendingFresh = JSON.parse(readFileSync(pendingRecord.path, 'utf8'));
   assert.equal(pendingFresh.state, 'active');
   assert.notEqual(pendingFresh.ownerInstanceId, pendingOwner, 'pending recovery keeps the captured owner immutable');
 
   const claudeSession = randomUUID();
-  const claudeEnv = { ...proxyEnv, CLAUDE_CODE_SESSION_ID: claudeSession };
+  const claudeEnv = { ...proxyEnv, CLAUDE_CODE_SESSION_ID: claudeSession, CLAUDE_CONFIG_DIR: join(root, 'claude'),
+    OURS_NATIVE_ACTIVATION: randomUUID() };
   const claude = await connectProxy(claudeEnv, 'native-profile-claude-fallback');
+  let retainedAddress;
   try {
     const fallback = await claude.call('list_identities');
     assert.equal(fallback.result?.isError, false, JSON.stringify(fallback));
+    const identity = await claude.call('current_identity');
+    retainedAddress = identity.result?.content?.[0]?.text;
+    assert.match(retainedAddress, /Bound to "session-[a-f0-9]+"/);
+    assert.doesNotMatch(retainedAddress, /TEMPORARY/);
+    const overlapping = await connectProxy({ ...claudeEnv, OURS_NATIVE_ACTIVATION: randomUUID() }, 'overlapping-claude');
+    try {
+      const refused = await overlapping.call('current_identity');
+      assert.match(JSON.stringify(refused), /Another native activation owns this session/);
+    } finally { await stopProxy(overlapping); }
+    await sessionEnd(claudeEnv, claudeSession);
+    const closed = await claude.call('current_identity');
+    assert.match(JSON.stringify(closed), /Native activation has ended/, 'a delayed tool call cannot resurrect an ended activation');
   } finally {
     await stopProxy(claude);
   }
   await sessionEnd(claudeEnv, claudeSession);
+  const resumedEnv = { ...claudeEnv, OURS_NATIVE_ACTIVATION: randomUUID() };
+  const resumedClaude = await connectProxy(resumedEnv, 'resumed-claude');
+  try {
+    const resumed = await resumedClaude.call('current_identity');
+    assert.equal(resumed.result?.content?.[0]?.text, retainedAddress, 'resume rebinds the exact kept identity');
+    await sessionEnd(claudeEnv, claudeSession);
+    assert.equal((await resumedClaude.call('current_identity')).result?.content?.[0]?.text, retainedAddress,
+      'delayed old SessionEnd cannot release the resumed owner');
+  } finally { await stopProxy(resumedClaude); }
+  await sessionEnd(resumedEnv, claudeSession);
 
   const containerState = join(root, 'container');
   mkdirSync(join(containerState, '.mcp'), { recursive: true, mode: 0o700 });
@@ -306,7 +351,7 @@ try {
       input: '', encoding: 'utf8', timeout: 10000,
     });
     assert.equal(result.status, 0, `${command}: ${result.stderr}`);
-    if (command === 'application-identities') assert(JSON.parse(result.stdout).includes('NativePermanent'));
+    if (command === 'application-identities') assert(JSON.parse(result.stdout).includes(agentIds.get('NativePermanent')));
     if (command === 'hook-state') assert(JSON.parse(result.stdout).identities.includes('NativePermanent'));
   }
   console.log('container entrypoint: CLI delegation, application visibility, hook state and watch EOF passed');

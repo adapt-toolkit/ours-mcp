@@ -13,4 +13,7 @@ When neither selection exists, existing unmanaged behavior remains available.
 
 An explicit override applies to a new invocation. It does not rebind existing
 sessions or change `OURS_MCP_CONFIG`, application state or native ownership.
-The existing SessionEnd hook remains responsible for native session completion.
+The SessionEnd hook releases the activation owner. A kept Claude identity and
+its correspondence remain available when that native session is resumed.
+Native Claude tool calls and terminal hooks need a Fleet-issued activation ID
+or a verifiable Claude ancestor on Linux.

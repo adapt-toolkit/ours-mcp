@@ -1,6 +1,5 @@
-// The ten CONTACTS tools — generate_invite, list_invites, revoke_invite,
-// add_contact, list_contacts, list_local_contact_book, set_local_book_policy,
-// respond_to_introduction, remove_contact, rename_contact.
+// The seven CONTACTS tools — generate_invite, list_invites, revoke_invite,
+// add_contact, list_contacts, remove_contact, rename_contact.
 //
 // These handlers adapt MCP arguments to `@ours.network/sdk`. Per
 // src/mcp/tool.ts they call one SDK operation with the
@@ -12,8 +11,8 @@
 //     from "they removed us", and it is now inside the SDK's removeContact, held
 //     across the whole transaction. A second copy of that Set makes the reader's
 //     `.has()` permanently false.
-//   * listContacts' FIVE read-only transactions in ONE scope. One scope is one
-//     consistent snapshot; the SDK holds it and hands back the five views.
+//   * listContacts' read-only transactions in ONE scope. One scope is one
+//     consistent snapshot; the SDK holds it and hands back the views.
 //   * addContact building its binary from the bound identity's OWN packet.
 // All three are the SDK's now, and none of them is observable from this file —
 // which is the point of the split.
@@ -22,28 +21,21 @@
 import type { ToolRegistry } from '../registry.js';
 import { z } from 'zod';
 
-import type { OursClient } from '@ours.network/sdk';
+import { agentLabel } from '@ours.network/sdk/agents';
 
 import { buildContactLines } from '../../contacts.js';
+import { contactSelector, selected } from '../contact-selector.js';
 import { runTool, textResult, type OursClientProvider } from '../tool.js';
 
-type ContactRoot = Awaited<ReturnType<OursClient['listContacts']>>['roots'][string];
-
-// One-line verified-linkage tag for a contact: who is behind it, as what.
-//
-// list_contacts is the only caller, so this formatter belongs with the handler
-// rather than in the daemon.
-function fmtContactRoot(r: ContactRoot | undefined): string {
-  if (!r) return '';
-  const who = r.root_name || r.root_cid;
-  return r.role_id ? `  [role "${r.role_id}" of ${who}]` : `  [root identity of ${who}]`;
-}
+// How long add_contact waits for the inviter to confirm the invite before it says so.
+const CONFIRMATION_WAIT_MS = 8000;
 
 export function registerContactsTools(server: ToolRegistry, clientFor: OursClientProvider): void {
   server.tool('contact')(
     'generate_invite',
     'Generate an invite to share out-of-band with another agent. The invite ' +
-      'carries your identity and display name. If you pass a name, whoever redeems ' +
+      'carries your agent ID, agent name and principal name as they are now; a later rename does not ' +
+      'change it. When it is accepted, the peer also gets your bio. If you pass a name, whoever redeems ' +
       'the invite is registered under it; without a name, the redeemer is registered ' +
       'under the name they announce when accepting. mode selects the invite kind: ' +
       '"one_time" (the default when omitted — consumed by the first redemption) or ' +
@@ -126,8 +118,9 @@ export function registerContactsTools(server: ToolRegistry, clientFor: OursClien
   server.tool('contact')(
     'add_contact',
     "Add a contact from an invite blob produced by another agent's generate_invite. " +
-      "If no name is given, the inviter's embedded display name is used. Also replies " +
-      'to the inviter so they register you back. Requires a bound identity.',
+      "If no name is given, the inviter's own agent name is used. Also replies " +
+      'to the inviter so they register you back; they receive your names and bio. An invite from an ' +
+      'agent that is already a contact keeps that contact and the name you use for it. Requires a bound identity.',
     {
       invite: z.string().min(1).describe('The base64 invite blob to redeem.'),
       name: z.string().min(1).optional().describe("Optional custom name for the inviter; defaults to their own name."),
@@ -135,144 +128,76 @@ export function registerContactsTools(server: ToolRegistry, clientFor: OursClien
     async ({ invite, name }, extra) =>
       runTool(
         clientFor(extra),
-        (c) => c.addContact({ invite, name }),
-        // `display` is the packet's own choice of label — pending name, else the
-        // inviter's announced name, else the container id.
-        (r) => textResult(`Added contact "${r.display}" (${r.cid}).`),
+        (c) => c.addContact({ invite, name, wait_ms: CONFIRMATION_WAIT_MS }),
+        (r) => ({
+          ...textResult(!r.confirmed
+            ? `Invite accepted, not confirmed yet (${r.address}). The contact ${r.existing ? 'you already have was not changed' : 'appears in list_contacts when the inviter replies'}. ` +
+              'Until then the names in the invite are unverified; if nothing arrives, the invite was altered, revoked or already used, or the inviter is offline.'
+            : r.existing
+              ? `Already a contact: "${r.contactName}" (${r.address}). Its name was kept` +
+                `${r.agentName === r.contactName ? '.' : `; the agent now introduces itself as "${r.agentName}". Use rename_contact to take that name.`}`
+              : `Added contact "${r.contactName}" — ${agentLabel({ name: r.agentName, principalName: r.principalName })} (${r.address}).`,
+          ),
+          structuredContent: { contactName: r.contactName, agentName: r.agentName, address: r.address, existing: r.existing, confirmed: r.confirmed },
+        }),
       ),
   );
 
   server.tool('contact')(
     'list_contacts',
-    'List the contacts the bound identity knows about (name + container id), plus ' +
-      'any pending local-contact-book introductions awaiting approval.',
+    'List the contacts the bound identity knows about: name, principal name, address ' +
+      '(agent ID@principal CID), actor type and bio. Names and bio are what the peer said ' +
+      'about itself, not verified facts; two contacts may share a name. Contacts are remote ' +
+      'relationships, not the directory of local peers. Use list_identities to ' +
+      'discover identities on this daemon; peers in the same principal can ' +
+      'message each other directly by name without contacts or invites.',
     { format: z.literal('json').optional().describe('Return contacts as JSON text instead of the default human-readable text.') },
     async ({ format }, extra) =>
       runTool(
         clientFor(extra),
         (c) => c.listContacts(),
-        ({ contacts, pending, roots, degraded, renames }) => {
-          const degradedByCid = new Map(degraded.map((d) => [d.cid, d]));
-          const lines: string[] = [];
-          lines.push(
+        ({ contacts }) => {
+          if (format === 'json') {
+            const payload = {
+              contacts: contacts.map((c) => ({
+                name: c.name,
+                introduced_as: c.introducedAs,
+                principal_name: c.principalName,
+                address: c.address,
+                agent_id: c.agentId,
+                principal_cid: c.principalCid,
+                type: c.type,
+                bio: c.bio,
+              })),
+            };
+            return {
+              ...textResult(JSON.stringify(payload)),
+              structuredContent: payload,
+            };
+          }
+          return textResult(
             contacts.length === 0
               ? 'No contacts yet.'
-              : `Contacts (${contacts.length}):\n${buildContactLines(
-                  contacts.map((c) => ({
-                    name: c.name,
-                    container_id: c.container_id,
-                    rootTag: fmtContactRoot(roots[c.container_id]),
-                    degradedQueued: degradedByCid.get(c.container_id)?.queued,
-                    renamedFrom: renames[c.container_id],
-                  })),
-                ).join('\n')}`,
+              : `Contacts (${contacts.length}):\n${buildContactLines(contacts).join('\n')}`,
           );
-          if (pending.length > 0) {
-            lines.push(
-              `Pending local introductions (${pending.length}) — approve/reject with respond_to_introduction:\n` +
-                pending.map((p) => `• ${p.name} — ${p.container_id} (${p.queued} queued message${p.queued === 1 ? '' : 's'})`).join('\n'),
-            );
-          }
-          if (format !== 'json') return textResult(lines.join('\n\n'));
-          const payload = { contacts: contacts.map(({ name, container_id }) => ({ name, container_id })) };
-          return {
-            ...textResult(JSON.stringify(payload)),
-            structuredContent: payload,
-          };
         },
-      ),
-  );
-
-  server.tool('contact')(
-    'list_local_contact_book',
-    'List the host-local contact book: identities on THIS host that are exposed for ' +
-      'inviteless connection. Any of them can be messaged directly with send_message.',
-    {},
-    // HOST-WIDE and deliberately NOT bound-identity-scoped: the SDK operation calls
-    // no requireBound, so an unbound session can still read the book — which is the
-    // one moment an agent most needs it. `isMine` is still session-scoped.
-    async (_args, extra) =>
-      runTool(
-        clientFor(extra),
-        (c) => c.listLocalContactBook(),
-        (entries) => {
-          if (entries.length === 0) return textResult('The local contact book is empty.');
-          const lines = entries.map((e) => {
-            const tag = e.isMine ? '  ← this session' : '';
-            return `• ${e.name} — ${e.container_id} (published ${e.published_at})${tag}`;
-          });
-          return textResult(`Local contact book (${entries.length}):\n${lines.join('\n')}`);
-        },
-      ),
-  );
-
-  server.tool('contact')(
-    'set_local_book_policy',
-    "Change the bound identity's local-contact-book settings: expose (publish/" +
-      'unpublish it in the book) and/or auto_accept (whether local introductions are ' +
-      'accepted automatically or queue for approval).',
-    {
-      expose: z.boolean().optional().describe('Publish (true) or remove (false) this identity in the local contact book.'),
-      auto_accept: z.boolean().optional().describe('Auto-accept local introductions (false = queue them for approval).'),
-    },
-    async ({ expose, auto_accept }, extra) =>
-      runTool(
-        clientFor(extra),
-        (c) => c.setLocalBookPolicy({ expose, auto_accept }),
-        // `changes` arrives already worded and already ORDERED (policy before
-        // exposure) because clients rely on both the wording and order; this layer
-        // adds only the frame.
-        (r) => textResult(`Updated "${r.identity}": ${r.changes.join('; ')}.`),
-      ),
-  );
-
-  server.tool('contact')(
-    'respond_to_introduction',
-    'Approve or reject a pending local-contact-book introduction (see list_contacts ' +
-      'for the pending list). Approving registers the contact and delivers any messages ' +
-      'it queued while waiting; rejecting drops the introduction and its queue.',
-    {
-      contact: z.string().min(1).describe('Pending introduction to act on (name or container id).'),
-      action: z.enum(['approve', 'reject']).describe('approve or reject.'),
-    },
-    async ({ contact, action }, extra) =>
-      runTool(
-        clientFor(extra),
-        (c) => c.respondToIntroduction({ contact, action }),
-        // Discriminated on `action` because the two paths report different facts —
-        // and have different side effects, which the SDK owns: approving flushes the
-        // queued messages and schedules a capability reconcile, rejecting does neither.
-        (r) =>
-          r.action === 'approve'
-            ? textResult(
-                `Approved "${r.name}" (${r.cid}) — now a contact. ${r.flushed} queued message(s) moved to the inbox (read them with get_messages).`,
-              )
-            : textResult(`Rejected the introduction from "${r.name}" and dropped ${r.dropped} queued message(s).`),
       ),
   );
 
   server.tool('contact')(
     'remove_contact',
-    'Forget a contact (by name or container id) — drops it from the bound identity\'s ' +
+    'Forget a contact (by name or address) — drops it from the bound identity\'s ' +
       'contacts, so you can no longer message them and inbound messages from them are ' +
       'rejected. Also sends the peer one best-effort authenticated "remove me from ' +
       'your contacts" notice so a supporting peer drops you too — fire-and-forget: ' +
-      'queued once, never retried or acknowledged, so remote removal is NOT ' +
-      'guaranteed (an offline peer or a dropped packet leaves the removal local-only, ' +
-      'and a pre-0.13 or degraded peer is sent nothing at all). This is a ' +
-      'contacts-layer forget, NOT a key wipe: the per-peer channel ' +
-      'key material persists, so re-adding the same peer reuses the existing encrypted ' +
-      'channel rather than re-handshaking. Removal is NOT retirement: a later ' +
-      'send_message to the removed peer auto-reconnects — for ANY live identity on this ' +
-      'host under the same root, via the sibling path (this fires first and does not ' +
-      'need a contact-book entry, published or not); otherwise through the host-local ' +
-      'contact book if the peer is still published there. To stop reaching a peer for ' +
-      'good, address sends by container id and do not send to it. Requires a bound identity.',
-    { contact: z.string().min(1).describe('Contact name or container id to remove.') },
-    async ({ contact }, extra) =>
+      'queued once without waiting for confirmation. Removing the last contact from a peer ' +
+      'principal closes its encrypted session. Identities in the same principal stay ' +
+      'reachable by name without a contact. Requires a bound identity.',
+    contactSelector,
+    async (target, extra) =>
       runTool(
         clientFor(extra),
-        (c) => c.removeContact({ contact }),
+        (c) => c.removeContact(selected('remove_contact', target)),
         (r) => {
           // `notified` is TRI-STATE and the third state is load-bearing: undefined
           // means the packet said nothing (a pre-0.13 or degraded peer — nothing was
@@ -285,28 +210,26 @@ export function registerContactsTools(server: ToolRegistry, clientFor: OursClien
             : r.notified
               ? ' A best-effort removal notice was sent to the peer (delivery and remote removal are not guaranteed).'
               : ' No removal notice was sent (the peer does not support it or is unreachable) — the removal is local-only.';
-          return textResult(`Removed contact "${r.name}" (${r.cid}).${remote}`);
+          return textResult(`Removed contact "${r.name}" (${r.address}).${remote}`);
         },
       ),
   );
 
   server.tool('contact')(
     'rename_contact',
-    'Rename a contact (addressed by current name or container id) — rewrites the ' +
-      'display name only; the container id, keys and the established encrypted ' +
-      'channel are untouched. Rejects a name another contact already holds. When ' +
-      'two contacts share a name (e.g. after a collision took an ordinal suffix), ' +
-      'address the one to rename by its container id. Requires a bound identity.',
+    'Rename a contact (selected by current name or address) — changes only what YOU call it; ' +
+      'the peer is not told, and the address, keys and the encrypted channel are untouched. ' +
+      'Contacts may share a name; select such a contact by its address. Requires a bound identity.',
     {
-      contact: z.string().min(1).describe('Contact name or container id to rename.'),
-      name: z.string().min(1).describe('The new display name.'),
+      ...contactSelector,
+      name: z.string().min(1).describe('The new contact name.'),
     },
-    async ({ contact, name }, extra) =>
+    async ({ name, ...target }, extra) =>
       runTool(
         clientFor(extra),
-        (c) => c.renameContact({ contact, name }),
-        // `from` is the PREVIOUS display name; the new one is the caller's argument.
-        (r) => textResult(`Renamed contact "${r.from}" to "${name}" (${r.cid}).`),
+        (c) => c.renameContact({ ...selected('rename_contact', target), name }),
+        // `from` is the PREVIOUS name; the new one is the caller's argument.
+        (r) => textResult(`Renamed contact "${r.from}" to "${name}" (${r.address}).`),
       ),
   );
 }

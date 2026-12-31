@@ -12,6 +12,7 @@ const require = createRequire(import.meta.url);
 const spec = '@ours.network/mcp/dist/cli.js';
 const here = dirname(fileURLToPath(import.meta.url));
 const env = { ...process.env };
+if (sessionEnd) env.OURS_NATIVE_HARNESS = 'codex';
 
 async function main() {
   let cliPath;

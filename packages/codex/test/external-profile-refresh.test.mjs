@@ -39,7 +39,7 @@ try {
   const resolved = await resolveDaemonProfile({ env });
   assert.equal(resolved.profile.expectedInstanceId, expectedInstanceId);
   owner = await attachOursClient({ endpoint, expectedInstanceId, credentialPath, sessionMode: 'external', leaseToken: 'codex-refresh-owner', env: {} });
-  await owner.createIdentity({ name: 'RefreshCodex', bio: '', expose_local: false, local_auto_accept: true });
+  await owner.createIdentity({ name: 'RefreshCodex', type: 'agent', bio: '' });
   assert.equal((await owner.currentIdentity()).name, 'RefreshCodex');
   assert.deepEqual(await handleHook({ hook_event_name: 'UserPromptSubmit', cwd: root }, { env, findPin: async () => null }), { continue: true });
   const saved = [];

@@ -1,33 +1,33 @@
 // Pure contact-list rendering helpers (no daemon state) — kept standalone, like
 // files.ts / inbox.ts, so the unit test can import ../dist/contacts.js directly.
+import { agentLabel } from '@ours.network/sdk/agents';
 
 export interface ContactLineInput {
+  /** what I call the contact */
   name: string;
-  container_id: string;
-  /** pre-rendered root-linkage tag, e.g. `  [role "PeerOne" of BookKeeper]` */
-  rootTag?: string;
-  /** queued-restore count when the contact's keys are degraded */
-  degradedQueued?: number;
-  /** the shared name this contact held before the boot import sweep renamed it */
-  renamedFrom?: string;
+  /** the name the agent introduced itself with */
+  introducedAs: string;
+  /** the permanent name of the principal that holds the agent */
+  principalName: string;
+  /** the agent's declared actor type (agent, human, application, ...) */
+  type: string;
+  /** what the agent says about itself; may be empty */
+  bio: string;
+  /** `<agent ID>@<principal CID>`: the only thing that identifies the contact */
+  address: string;
 }
 
-// Names shared by 2+ contacts (a pre-uniqueness book, or state slipped past the
-// register_contact gate): sending to such a name aborts in the resolver, so every
-// holder gets a loud marker pointing at the repair.
-export function duplicateNameCounts(items: ContactLineInput[]): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const c of items) counts.set(c.name, (counts.get(c.name) ?? 0) + 1);
-  return counts;
+const BIO_PREVIEW = 200;
+
+function bioLine(bio: string): string {
+  const text = bio.replace(/\s+/g, ' ').trim();
+  if (!text) return '';
+  const chars = [...text];
+  return `\n    Bio: ${chars.length > BIO_PREVIEW ? `${chars.slice(0, BIO_PREVIEW).join('')}…` : text}`;
 }
 
-export function buildContactLines(items: ContactLineInput[]): string[] {
-  const counts = duplicateNameCounts(items);
-  return items.map(
-    (c) =>
-      `• ${c.name} — ${c.container_id}${c.rootTag ?? ''}` +
-      `${c.degradedQueued !== undefined ? ` — ⚠ keys pending restore (${c.degradedQueued} queued)` : ''}` +
-      `${(counts.get(c.name) ?? 0) > 1 ? ' — ⚠ DUPLICATE NAME: sends to this name abort; address by container id, repair with rename_contact' : ''}` +
-      `${c.renamedFrom !== undefined ? ` — ⚠ renamed on import (two contacts were named "${c.renamedFrom}"; do NOT assume the one keeping the bare name is the live one — verify by container id, settle with rename_contact)` : ''}`,
-  );
+export function buildContactLines(items: readonly ContactLineInput[]): string[] {
+  return items.map((c) =>
+    `• ${agentLabel(c)} — ${c.address} (${c.type})` +
+    `${c.introducedAs !== c.name ? `, introduced as "${c.introducedAs}"` : ''}${bioLine(c.bio)}`);
 }

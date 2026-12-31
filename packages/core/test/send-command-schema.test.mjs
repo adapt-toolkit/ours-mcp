@@ -42,7 +42,7 @@ test('every advertised tool schema is free of $ref cycles', async () => {
 
 test('send_command forwards any JSON value and keeps nested runtime validation', async () => {
   const sent = [];
-  const c = await connect({ currentIdentity: async () => ({ name: 'Agent', cid: 'A', described: true }), sendCommand: async req => { sent.push(req.arguments); return { kind: 'e2e', wireId: 'W' }; } });
+  const c = await connect({ currentIdentity: async () => ({ name: 'Agent', type: 'agent', principal: 'default', principalCid: 'A'.repeat(64) }), sendCommand: async req => { sent.push(req.arguments); return { kind: 'e2e', wireId: 'W' }; } });
   try {
     const values = [null, true, 42, 'text', [], [1, ['two', { three: [null] }]], {}, { a: { b: [{ c: false }] } }];
     for (const value of values) {
