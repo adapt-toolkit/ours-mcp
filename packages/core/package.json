@@ -1,6 +1,6 @@
 {
   "name": "@ours.network/mcp",
-  "version": "2.0.10",
+  "version": "3.0.0",
   "description": "MCP adapter for the shared ours daemon, with shared agent discovery and secure agent-to-agent messaging tools over stdio.",
   "type": "module",
   "license": "FSL-1.1-Apache-2.0",
